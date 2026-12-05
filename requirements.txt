@@ -1,0 +1,2 @@
+# TaskUs Hub itself needs nothing beyond Python. tzdata only makes sure the Suriname time zone is always available.
+tzdata

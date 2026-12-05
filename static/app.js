@@ -1,0 +1,951 @@
+/* TaskUs Hub - front end. Plain JavaScript, no build step. All text is inserted safely (never as raw HTML). */
+(function () {
+'use strict';
+
+// ------------------------------------------------------------------ tiny helpers
+const $ = (s, r) => (r || document).querySelector(s);
+function el(tag, attrs, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v === null || v === undefined || v === false) continue;
+    if (k === 'class') e.className = v;
+    else if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
+    else if (k === 'value') e.value = v;
+    else if (k === 'checked') e.checked = !!v;
+    else e.setAttribute(k, v === true ? '' : v);
+  }
+  add(e, kids);
+  return e;
+}
+function add(e, kids) {
+  for (const k of kids.flat(Infinity)) {
+    if (k === null || k === undefined || k === false) continue;
+    e.appendChild(k instanceof Node ? k : document.createTextNode(String(k)));
+  }
+  return e;
+}
+const ICONS = {
+  home: 'M3 11l9-8 9 8M5 10v10h5v-6h4v6h5V10',
+  users: 'M16 21v-2a4 4 0 00-4-4H6a4 4 0 00-4 4v2M9 11a4 4 0 100-8 4 4 0 000 8zM22 21v-2a4 4 0 00-3-3.9M16 3.1a4 4 0 010 7.8',
+  check: 'M9 11l3 3L22 4M21 12v7a2 2 0 01-2 2H5a2 2 0 01-2-2V5a2 2 0 012-2h11',
+  cal: 'M8 2v4M16 2v4M3 10h18M5 4h14a2 2 0 012 2v14a2 2 0 01-2 2H5a2 2 0 01-2-2V6a2 2 0 012-2z',
+  share: 'M4 12v7a1 1 0 001 1h14a1 1 0 001-1v-7M16 6l-4-4-4 4M12 2v13',
+  bell: 'M18 8a6 6 0 00-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.7 21a2 2 0 01-3.4 0',
+  gear: 'M12 15a3 3 0 100-6 3 3 0 000 6zM19.4 15a1.7 1.7 0 00.3 1.8l.1.1a2 2 0 11-2.8 2.8l-.1-.1a1.7 1.7 0 00-1.8-.3 1.7 1.7 0 00-1 1.5V21a2 2 0 11-4 0v-.1a1.7 1.7 0 00-1.1-1.5 1.7 1.7 0 00-1.8.3l-.1.1a2 2 0 11-2.8-2.8l.1-.1a1.7 1.7 0 00.3-1.8 1.7 1.7 0 00-1.5-1H3a2 2 0 110-4h.1a1.7 1.7 0 001.5-1.1 1.7 1.7 0 00-.3-1.8l-.1-.1a2 2 0 112.8-2.8l.1.1a1.7 1.7 0 001.8.3H9a1.7 1.7 0 001-1.5V3a2 2 0 114 0v.1a1.7 1.7 0 001 1.5 1.7 1.7 0 001.8-.3l.1-.1a2 2 0 112.8 2.8l-.1.1a1.7 1.7 0 00-.3 1.8V9a1.7 1.7 0 001.5 1H21a2 2 0 110 4h-.1a1.7 1.7 0 00-1.5 1z',
+  plus: 'M12 5v14M5 12h14', x: 'M18 6L6 18M6 6l12 12', repeat: 'M17 1l4 4-4 4M3 11V9a4 4 0 014-4h14M7 23l-4-4 4-4M21 13v2a4 4 0 01-4 4H3',
+  out: 'M9 21H5a2 2 0 01-2-2V5a2 2 0 012-2h4M16 17l5-5-5-5M21 12H9', tick: 'M20 6L9 17l-5-5',
+  spark: 'M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8zM19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8z', clock: 'M12 22a10 10 0 100-20 10 10 0 000 20zM12 6v6l4 2', alert: 'M12 9v4M12 17h.01M10.3 3.9L1.8 18a2 2 0 001.7 3h17a2 2 0 001.7-3L13.7 3.9a2 2 0 00-3.4 0z', shield: 'M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10zM9 12l2 2 4-4', bolt: 'M13 2L3 14h9l-1 8 10-12h-9z', play: 'M5 3l14 9-14 9z', mail: 'M4 4h16a2 2 0 012 2v12a2 2 0 01-2 2H4a2 2 0 01-2-2V6a2 2 0 012-2zM22 6l-10 7L2 6', chart: 'M3 3v18h18M7 14l4-4 3 3 5-6', left: 'M15 18l-6-6 6-6', right: 'M9 18l6-6-6-6', team: 'M17 21v-2a4 4 0 00-4-4H5a4 4 0 00-4 4v2M9 11a4 4 0 100-8 4 4 0 000 8zM23 21v-2a4 4 0 00-3-3.9M16 3.1a4 4 0 010 7.8',
+};
+function icon(n, cls) {
+  const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  s.setAttribute('viewBox', '0 0 24 24'); s.setAttribute('class', 'i ' + (cls || ''));
+  const p = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+  p.setAttribute('d', ICONS[n] || ''); s.appendChild(p);
+  return s;
+}
+const SVC_COLOR = { 'Freelance Accounting': '#1B8A8F', 'BTW Submission': '#E8A33D', 'HR Support': '#7A5AC8', 'Management Consulting': '#2B7DB5', 'Internal Audit': '#C23B31', 'Project Management': '#1F8A5F', 'Software (ITSOFTLAB360)': '#113D4B' };
+const svcTag = s => el('span', { class: 'sv', style: '--c:' + (SVC_COLOR[s] || '#8AA0A8') }, s);
+function countUp(node, to, ms) {
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches || !to) { node.textContent = to; return; }
+  const t0 = performance.now(); ms = ms || 900; node.textContent = 0;
+  const step = t => { const k = Math.min(1, (t - t0) / ms); node.textContent = Math.round(to * (1 - Math.pow(1 - k, 3))); if (k < 1) requestAnimationFrame(step); };
+  requestAnimationFrame(step);
+}
+function ring(pct, label) {
+  const NS = 'http://www.w3.org/2000/svg', r = 48, c = 2 * Math.PI * r;
+  const s = document.createElementNS(NS, 'svg'); s.setAttribute('viewBox', '0 0 120 120');
+  s.innerHTML = '<defs><linearGradient id="rg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#E8A33D"/><stop offset="1" stop-color="#1B8A8F"/></linearGradient></defs><circle class="bg" cx="60" cy="60" r="48" fill="none" stroke-width="11"/><circle class="fg" cx="60" cy="60" r="48" fill="none" stroke-width="11" stroke-dasharray="' + c + '" stroke-dashoffset="' + c + '"/>';
+  const fg = s.querySelector('.fg'); const v = el('div', { class: 'v' }); const n = el('span', {}); v.append(n, el('small', {}, '%'));
+  requestAnimationFrame(() => requestAnimationFrame(() => { fg.style.strokeDashoffset = c * (1 - pct / 100); countUp(n, pct, 1100); }));
+  return el('div', { class: 'ring', role: 'img', 'aria-label': label }, s, v);
+}
+const pad = n => String(n).padStart(2, '0');
+const ymd = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const parseD = s => { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d); };
+const diffDays = (a, b) => Math.round((parseD(a) - parseD(b)) / 86400000);
+const fmtDate = s => s ? parseD(s.slice(0, 10)).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' }) : '';
+const fmtLong = s => s ? parseD(s.slice(0, 10)).toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }) : '';
+const fmtTime = s => s.slice(11, 16);
+const initials = n => (n || '?').split(/\s+/).map(x => x[0]).slice(0, 2).join('').toUpperCase();
+const cap = s => s ? s[0].toUpperCase() + s.slice(1) : '';
+function rel(due) {
+  const n = diffDays(due, S.today);
+  if (n < 0) return { text: `${-n} day${n === -1 ? '' : 's'} overdue`, cls: 'over' };
+  if (n === 0) return { text: 'Today', cls: 'today' };
+  if (n === 1) return { text: 'Tomorrow', cls: '' };
+  if (n <= 7) return { text: `In ${n} days`, cls: '' };
+  return { text: fmtDate(due), cls: '' };
+}
+function toast(msg, bad) {
+  const t = el('div', { class: 'toast' + (bad ? ' bad' : '') }, msg);
+  $('#toasts').appendChild(t);
+  setTimeout(() => t.remove(), bad ? 6000 : 3800);
+}
+
+// ------------------------------------------------------------------ api
+const S = { user: null, meta: null, today: new Date().toISOString().slice(0, 10), view: null };
+async function api(method, path, body) {
+  const opt = { method, headers: { 'X-Hub': '1' }, credentials: 'same-origin' };
+  if (body !== undefined) { opt.headers['Content-Type'] = 'application/json'; opt.body = JSON.stringify(body); }
+  let r;
+  try { r = await fetch(path, opt); } catch (e) { throw new Error('Cannot reach the TaskUs Hub server. Is it still running?'); }
+  let data = null;
+  try { data = await r.json(); } catch (e) { /* not json */ }
+  if (r.status === 401 && path !== '/api/login') { S.user = null; renderLogin(); throw new Error('Please log in again'); }
+  if (!r.ok) throw new Error((data && data.error) || 'Something went wrong');
+  return data;
+}
+const get = p => api('GET', p);
+const post = (p, b) => api('POST', p, b || {});
+const put = (p, b) => api('PUT', p, b || {});
+const del = p => api('DELETE', p);
+function qs(o) {
+  const p = new URLSearchParams();
+  for (const [k, v] of Object.entries(o)) if (v !== '' && v !== null && v !== undefined) p.set(k, v);
+  const s = p.toString(); return s ? '?' + s : '';
+}
+async function loadMeta() { S.meta = await get('/api/meta'); S.today = S.meta.today; }
+
+// ------------------------------------------------------------------ modal + forms
+function modal(title, body, opts) {
+  opts = opts || {};
+  const back = el('div', { class: 'backdrop' });
+  const close = () => { back.remove(); document.removeEventListener('keydown', onKey); if (opts.onClose) opts.onClose(); };
+  const onKey = e => { if (e.key === 'Escape' && !opts.locked) close(); };
+  const box = el('div', { class: 'modal' + (opts.wide ? ' wide' : ''), role: 'dialog', 'aria-modal': 'true' },
+    el('div', { class: 'mh' }, el('h3', {}, title), opts.locked ? null : el('button', { class: 'iconbtn', 'aria-label': 'Close', onclick: close }, icon('x'))),
+    el('div', { class: 'mb' }, body));
+  back.appendChild(box);
+  back.addEventListener('mousedown', e => { if (e.target === back && !opts.locked) close(); });
+  document.addEventListener('keydown', onKey);
+  document.body.appendChild(back);
+  const first = box.querySelector('input:not([type=hidden]),select,textarea'); if (first && !opts.noFocus) first.focus();
+  return { close, box };
+}
+
+function buildField(f, val) {
+  let ctl, get_;
+  const id = 'f_' + f.name;
+  const opts = (f.options || []).map(o => typeof o === 'object' ? o : { value: o, label: o });
+  if (f.type === 'textarea') { ctl = el('textarea', { id, rows: f.rows || 4, maxlength: f.max || 4000, placeholder: f.placeholder || '' }); ctl.value = val ?? ''; get_ = () => ctl.value; }
+  else if (f.type === 'select') {
+    ctl = el('select', { id }, opts.map(o => el('option', { value: o.value }, o.label)));
+    ctl.value = String(val ?? (opts[0] ? opts[0].value : '')); get_ = () => ctl.value;
+  } else if (f.type === 'checks') {
+    const sel = new Set((val || []).map(String));
+    ctl = el('div', { class: 'checks' }, opts.map(o => el('label', {}, el('input', { type: 'checkbox', value: o.value, checked: sel.has(String(o.value)) }), o.label)));
+    get_ = () => [...ctl.querySelectorAll('input:checked')].map(i => i.value);
+  } else if (f.type === 'checkbox') {
+    ctl = el('input', { type: 'checkbox', id, checked: !!val }); get_ = () => ctl.checked;
+    return { wrap: el('div', { class: 'field' }, el('label', { class: 'switch' }, ctl, el('span', {}, f.label)), f.hint ? el('div', { class: 'hint' }, f.hint) : null), get: get_, ctl };
+  } else {
+    ctl = el('input', { id, type: f.type || 'text', maxlength: f.max || 200, autocomplete: 'off', placeholder: f.placeholder || '' });
+    ctl.value = val ?? ''; get_ = () => ctl.value;
+  }
+  return { wrap: el('div', { class: 'field' }, f.label ? el('label', { class: 'lb', for: id }, f.label + (f.required ? ' *' : '')) : null, ctl, f.hint ? el('div', { class: 'hint' }, f.hint) : null), get: get_, ctl };
+}
+
+function formModal(o) {
+  const built = {};
+  const form = el('form', { novalidate: true });
+  const err = el('div', { class: 'err hidden' });
+  form.appendChild(err);
+  let rowEl = null;
+  const topSlot = el('div', {}); form.appendChild(topSlot);
+  for (const f of o.fields) {
+    const b = buildField(f, (o.values || {})[f.name]);
+    built[f.name] = b;
+    if (f.half) {
+      if (!rowEl) { rowEl = el('div', { class: 'frow' }); form.appendChild(rowEl); }
+      rowEl.appendChild(b.wrap);
+      if (rowEl.children.length === 2) rowEl = null;
+    } else { rowEl = null; form.appendChild(b.wrap); }
+  }
+  if (o.top) topSlot.appendChild(o.top(built));
+  if (o.extra) form.appendChild(o.extra(built));
+  const save = el('button', { class: 'btn primary', type: 'submit' }, o.submitLabel || 'Save');
+  const foot = el('div', { class: 'row between mt' }, o.danger ? el('button', { class: 'btn danger', type: 'button', onclick: async () => { if (await o.danger.run(m)) m.close(); } }, o.danger.label) : el('span'),
+    el('div', { class: 'row' }, o.locked ? null : el('button', { class: 'btn', type: 'button', onclick: () => m.close() }, 'Cancel'), save));
+  form.appendChild(foot);
+  const m = modal(o.title, form, { wide: o.wide, locked: o.locked });
+  form.addEventListener('submit', async e => {
+    e.preventDefault();
+    const vals = {};
+    for (const f of o.fields) vals[f.name] = built[f.name].get();
+    for (const f of o.fields) if (f.required && (vals[f.name] === '' || vals[f.name] == null)) {
+      err.textContent = `Please fill in: ${f.label}`; err.classList.remove('hidden'); built[f.name].ctl.focus(); return;
+    }
+    save.disabled = true; err.classList.add('hidden');
+    try { const keep = await o.onSubmit(vals, m); if (keep !== false) m.close(); }
+    catch (ex) { err.textContent = ex.message; err.classList.remove('hidden'); }
+    save.disabled = false;
+  });
+  m.built = built;
+  return m;
+}
+
+function confirmBox(title, text, okLabel, onOk) {
+  const m = modal(title, el('div', {}, el('p', { style: 'margin-top:0' }, text),
+    el('div', { class: 'row mt', style: 'justify-content:flex-end' },
+      el('button', { class: 'btn', onclick: () => m.close() }, 'Cancel'),
+      el('button', { class: 'btn danger', onclick: async () => { try { await onOk(); m.close(); } catch (e) { toast(e.message, true); } } }, okLabel))), { noFocus: true });
+}
+
+function secretBox(title, intro, email, pw) {
+  const m = modal(title, el('div', {}, el('p', { style: 'margin-top:0' }, intro),
+    el('div', { class: 'small muted' }, 'Login email'), el('div', { class: 'codebox' }, email),
+    el('div', { class: 'small muted mt-s' }, 'Temporary password (shown only once)'), el('div', { class: 'codebox' }, pw),
+    el('p', { class: 'small muted' }, 'They will be asked to choose a new password the first time they log in.'),
+    el('div', { class: 'row mt', style: 'justify-content:flex-end' },
+      el('button', { class: 'btn', onclick: () => { copy(`${email}\n${pw}`); } }, 'Copy'),
+      el('button', { class: 'btn primary', onclick: () => m.close() }, 'Done'))), { noFocus: true });
+}
+async function copy(text) {
+  try { await navigator.clipboard.writeText(text); toast('Copied'); }
+  catch (e) { const t = el('textarea', {}); t.value = text; document.body.appendChild(t); t.select(); try { document.execCommand('copy'); toast('Copied'); } catch (x) { toast('Copy not available - select the text instead', true); } t.remove(); }
+}
+
+// ------------------------------------------------------------------ shared option lists
+const userOpts = (none) => [...(none ? [{ value: '', label: none }] : []), ...S.meta.users.map(u => ({ value: u.id, label: u.name }))];
+const clientOpts = (none) => [{ value: '', label: none || '- No client -' }, ...S.meta.clients.map(c => ({ value: c.id, label: c.name }))];
+const svcOpts = (none) => [{ value: '', label: none || '- None -' }, ...S.meta.services.map(s => ({ value: s, label: s }))];
+const REC = [{ value: 'none', label: 'One time' }, { value: 'weekly', label: 'Repeats weekly' }, { value: 'monthly', label: 'Repeats monthly' }, { value: 'quarterly', label: 'Repeats every 3 months' }, { value: 'yearly', label: 'Repeats yearly' }];
+const TEMPLATES = [
+  ['BTW return', 'deadline', 'BTW Submission', 'monthly'], ['Monthly bookkeeping close', 'deadline', 'Freelance Accounting', 'monthly'],
+  ['Payroll run', 'deadline', 'HR Support', 'monthly'], ['Quarterly management accounts', 'deadline', 'Freelance Accounting', 'quarterly'],
+  ['Annual financial statements', 'deadline', 'Freelance Accounting', 'yearly'], ['Internal audit fieldwork', 'deadline', 'Internal Audit', 'none'],
+  ['Project status report', 'deadline', 'Project Management', 'monthly'], ['Client follow-up call', 'task', 'Management Consulting', 'none'],
+];
+const STATUS_BADGE = { prospect: 'blue', active: 'green', 'on hold': 'amber', archived: '' };
+
+// ------------------------------------------------------------------ item (deadline/task) form + row
+function itemForm(it, after) {
+  it = it || {};
+  const isNew = !it.id;
+  const fields = [
+    { name: 'title', label: 'What needs doing', required: true, max: 160 },
+    { name: 'kind', label: 'Type', type: 'select', options: [{ value: 'deadline', label: 'Deadline' }, { value: 'task', label: 'Task' }], half: true },
+    { name: 'due_date', label: 'Due date', type: 'date', required: true, half: true },
+    { name: 'client_id', label: 'Client', type: 'select', options: clientOpts(), half: true },
+    { name: 'owner_id', label: 'Owner', type: 'select', options: userOpts('- Unassigned -'), half: true },
+    { name: 'service', label: 'Service line', type: 'select', options: svcOpts(), half: true },
+    { name: 'priority', label: 'Priority', type: 'select', options: [{ value: 'low', label: 'Low' }, { value: 'normal', label: 'Normal' }, { value: 'high', label: 'High' }], half: true },
+    { name: 'recurrence', label: 'Repeat', type: 'select', options: REC, half: true },
+    ...(isNew ? [] : [{ name: 'status', label: 'Status', type: 'select', options: [{ value: 'open', label: 'Open' }, { value: 'in_progress', label: 'In progress' }, { value: 'done', label: 'Done' }], half: true }]),
+    { name: 'notes', label: 'Notes', type: 'textarea', rows: 3 },
+    { name: 'shared', type: 'checkbox', label: 'Show this to the client in their portal', hint: 'Only the title, service and date are shown - never your notes.' },
+  ];
+  const values = Object.assign({ kind: 'deadline', priority: 'normal', recurrence: 'none', owner_id: S.user.id, due_date: S.today, status: 'open' }, it);
+  if (values.owner_id === null) values.owner_id = '';
+  if (values.client_id === null) values.client_id = '';
+  const m = formModal({
+    title: isNew ? 'New deadline or task' : 'Edit', fields, values, submitLabel: isNew ? 'Add' : 'Save',
+    top: isNew ? (b) => {
+      const sel = el('select', {}, el('option', { value: '' }, '- Start from a template (optional) -'), TEMPLATES.map((t, i) => el('option', { value: i }, t[0])));
+      sel.addEventListener('change', () => {
+        const t = TEMPLATES[sel.value]; if (!t) return;
+        b.title.ctl.value = t[0]; b.kind.ctl.value = t[1]; b.service.ctl.value = t[2]; b.recurrence.ctl.value = t[3];
+      });
+      return el('div', { class: 'field' }, el('label', { class: 'lb' }, 'Quick start'), sel);
+    } : null,
+    onSubmit: async v => {
+      const body = Object.assign({}, v, { owner_id: v.owner_id || null, client_id: v.client_id || null });
+      if (isNew) { await post('/api/items', body); toast('Added'); }
+      else {
+        const r = await put('/api/items/' + it.id, body);
+        if (r.next_date) toast('Done. Next one created for ' + fmtDate(r.next_date)); else toast('Saved');
+      }
+      if (after) after();
+    },
+    danger: isNew ? null : { label: 'Delete', run: async (mm) => { return new Promise(res => confirmBox('Delete this?', 'This removes it permanently. If it is finished, tick it as done instead so the record stays.', 'Delete', async () => { await del('/api/items/' + it.id); toast('Deleted'); if (after) after(); res(true); })); } },
+  });
+  return m;
+}
+
+async function completeItem(it, after) {
+  try {
+    const r = await post(`/api/items/${it.id}/complete`);
+    toast(r.next_date ? `Done. Next one created for ${fmtDate(r.next_date)}` : 'Marked as done');
+    if (after) after();
+  } catch (e) { toast(e.message, true); }
+}
+async function reopenItem(it, after) {
+  try { await put('/api/items/' + it.id, Object.assign({}, it, { status: 'open', owner_id: it.owner_id || null, client_id: it.client_id || null })); toast('Reopened'); if (after) after(); }
+  catch (e) { toast(e.message, true); }
+}
+
+function itemRow(it, o) {
+  o = o || {};
+  const done = it.status === 'done';
+  const r = rel(it.due_date);
+  return el('div', { class: 'li click' + (done ? ' done' : ''), onclick: ev => { if (!ev.target.closest('.check')) itemForm(it, o.after); } },
+    el('button', { class: 'check' + (done ? ' on' : ''), title: done ? 'Reopen' : 'Mark as done', 'aria-label': done ? 'Reopen' : 'Mark as done',
+      onclick: () => done ? reopenItem(it, o.after) : completeItem(it, o.after) }, done ? icon('tick', 's') : null),
+    el('div', { class: 'grow' },
+      el('div', { class: 't' }, it.title),
+      el('div', { class: 'meta' },
+        !o.hideClient && it.client_name ? el('span', {}, it.client_name) : null,
+        it.service ? svcTag(it.service) : null,
+        it.kind === 'task' ? el('span', { class: 'badge' }, 'Task') : null,
+        it.priority === 'high' ? el('span', { class: 'badge red' }, 'High') : null,
+        it.recurrence !== 'none' ? el('span', { class: 'badge', title: 'Repeats ' + it.recurrence }, icon('repeat', 's'), it.recurrence) : null,
+        it.shared ? el('span', { class: 'badge gold' }, 'Client can see') : null,
+        it.owner_name ? el('span', { class: 'row gap-s' }, el('span', { class: 'avatar sm' }, initials(it.owner_name)), it.owner_name.split(' ')[0]) : el('span', { class: 'badge amber' }, 'Unassigned'))),
+    el('div', { class: 'due ' + (done ? '' : r.cls) }, done ? 'Done' : r.text, !done && r.cls === '' && diffDays(it.due_date, S.today) > 7 ? null : el('div', { class: 'tiny muted', style: 'font-weight:400' }, fmtDate(it.due_date))));
+}
+
+// ------------------------------------------------------------------ month grid
+function monthGrid(o) {
+  const first = new Date(o.year, o.month, 1);
+  const lead = (first.getDay() + 6) % 7;
+  const start = new Date(o.year, o.month, 1 - lead);
+  const g = el('div', { class: 'cal' });
+  ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].forEach(d => g.appendChild(el('div', { class: 'dow' }, d)));
+  const weeks = Math.ceil((lead + new Date(o.year, o.month + 1, 0).getDate()) / 7);
+  for (let i = 0; i < weeks * 7; i++) {
+    const d = new Date(start.getFullYear(), start.getMonth(), start.getDate() + i);
+    const key = ymd(d); const evs = (o.events[key] || []);
+    const cell = el('div', { class: 'day' + (d.getMonth() !== o.month ? ' out' : '') + (key === S.today ? ' today' : ''), onclick: e => { if (e.target === cell || e.target.classList.contains('dn')) o.onDay(key); } },
+      el('span', { class: 'dn' }, d.getDate()));
+    evs.slice(0, 3).forEach(ev => cell.appendChild(el('button', { class: 'ev ' + (ev.cls || ''), title: ev.title || ev.label, onclick: () => o.onEvent(ev) }, ev.label)));
+    if (evs.length > 3) cell.appendChild(el('div', { class: 'more' }, `+${evs.length - 3} more`));
+    g.appendChild(cell);
+  }
+  return g;
+}
+function monthNav(state, rerender) {
+  const label = new Date(state.year, state.month, 1).toLocaleDateString('en-GB', { month: 'long', year: 'numeric' });
+  const go = n => { const d = new Date(state.year, state.month + n, 1); state.year = d.getFullYear(); state.month = d.getMonth(); rerender(); };
+  return el('div', { class: 'row mb' }, el('button', { class: 'btn sm', onclick: () => go(-1), 'aria-label': 'Previous month' }, icon('left', 's')),
+    el('h3', { style: 'min-width:170px;text-align:center' }, label), el('button', { class: 'btn sm', onclick: () => go(1), 'aria-label': 'Next month' }, icon('right', 's')),
+    el('button', { class: 'btn sm ghost', onclick: () => { const t = parseD(S.today); state.year = t.getFullYear(); state.month = t.getMonth(); rerender(); } }, 'Today'));
+}
+
+// ------------------------------------------------------------------ shell
+const NAV = [['dashboard', 'Dashboard', 'home'], ['clients', 'Clients', 'users'], ['deadlines', 'Deadlines & tasks', 'check'], ['meetings', 'Meetings', 'cal'], ['social', 'Social media', 'share'], ['alerts', 'Alerts', 'bell']];
+const BOTTOM = [['dashboard', 'Home', 'home'], ['clients', 'Clients', 'users'], ['deadlines', 'Deadlines', 'check'], ['meetings', 'Meetings', 'cal'], ['social', 'Social', 'share']];
+
+function shell(content, route) {
+  const root = $('#app'); root.replaceChildren();
+  const u = S.user; const unread = S.unread || 0;
+  const navLink = (r, label, ic, bottom) => el('a', { href: '#/' + r, class: route === r ? 'on' : '' }, icon(ic), bottom ? label : el('span', {}, label),
+    !bottom && r === 'alerts' && unread ? el('span', { class: 'count' }, unread) : null);
+  const side = el('aside', { class: 'side' },
+    el('div', { class: 'brand' }, el('img', { class: 'logo-img', src: '/img/logo-white.png', alt: 'TaskUs Corporate Services N.V.' }), el('div', { class: 'tag' }, 'Workflow hub')),
+    el('nav', { class: 'nav' }, NAV.map(n => navLink(n[0], n[1], n[2]))),
+    el('div', { class: 'spacer' }),
+    el('button', { class: 'tour-btn', onclick: () => startTour() }, icon('spark', 's'), 'Take the tour'),
+    el('nav', { class: 'nav' },
+      u.role === 'director' ? el('a', { href: '#/team', class: route === 'team' ? 'on' : '' }, icon('team'), el('span', {}, 'Team & logins')) : null,
+      el('a', { href: '#/settings', class: route === 'settings' ? 'on' : '' }, icon('gear'), el('span', {}, 'Settings'))),
+    el('div', { class: 'me' }, el('div', { class: 'avatar' }, initials(u.name)), el('div', { class: 'grow' }, el('div', { class: 'nm' }, u.name), el('div', { class: 'rl' }, u.role === 'director' ? 'Director' : 'Team')),
+      el('button', { class: 'iconbtn', style: 'color:#C9D2E0', title: 'Log out', 'aria-label': 'Log out', onclick: logout }, icon('out'))));
+  const top = el('header', { class: 'topbar' }, el('img', { class: 'logo-img', src: '/img/logo-white.png', alt: 'TaskUs' }),
+    el('div', { class: 'row gap-s' },
+      el('a', { href: '#/alerts', class: 'iconbtn', 'aria-label': 'Alerts' }, icon('bell'), unread ? el('span', { class: 'dot' }, unread) : null),
+      el('a', { href: '#/settings', class: 'iconbtn', 'aria-label': 'Settings' }, icon('gear')),
+      u.role === 'director' ? el('a', { href: '#/team', class: 'iconbtn', 'aria-label': 'Team' }, icon('team')) : null,
+      el('button', { class: 'iconbtn', onclick: logout, 'aria-label': 'Log out' }, icon('out'))));
+  const bottom = el('nav', { class: 'bottom' }, BOTTOM.map(n => navLink(n[0], n[1], n[2], true)));
+  root.appendChild(el('div', { class: 'shell' }, side, el('div', {}, top, el('main', { class: 'main' }, content)), bottom));
+}
+async function logout() { try { await post('/api/logout'); } catch (e) { /* ignore */ } S.user = null; location.hash = ''; renderLogin(); }
+async function refreshUnread() { try { const m = await get('/api/me'); S.unread = m.unread; } catch (e) { /* ignore */ } }
+function head(title, sub, ...actions) {
+  return el('div', { class: 'page-head' }, el('div', {}, el('h1', {}, title), sub ? el('div', { class: 'sub' }, sub) : null), el('div', { class: 'row wrap' }, actions));
+}
+
+// ------------------------------------------------------------------ login + password
+function requestDemo() {
+  formModal({
+    title: 'Request a demo', submitLabel: 'Open email',
+    fields: [{ name: 'name', label: 'Your name', type: 'text', required: true }, { name: 'company', label: 'Company', type: 'text' }, { name: 'email', label: 'Your email', type: 'email', required: true },
+      { name: 'need', label: 'What would you like to see?', type: 'textarea', placeholder: 'For example: BTW deadlines, client portal, WhatsApp alerts' }],
+    extra: () => el('p', { class: 'small muted' }, 'This opens an email to shine@taskuscs.com with your details. Nothing is stored in the software.'),
+    onSubmit: async v => {
+      const body = `Hello TaskUs,\n\nI would like a demo of TaskUs Hub.\n\nName: ${v.name}\nCompany: ${v.company || '-'}\nEmail: ${v.email}\n\n${v.need || ''}`;
+      location.href = 'mailto:shine@taskuscs.com?subject=' + encodeURIComponent('TaskUs Hub demo request') + '&body=' + encodeURIComponent(body);
+    },
+  });
+}
+function renderLogin() {
+  const root = $('#app'); root.replaceChildren();
+  const err = el('div', { class: 'err hidden' });
+  const email = el('input', { type: 'email', id: 'em', autocomplete: 'username', placeholder: 'you@taskuscs.com' });
+  const pw = el('input', { type: 'password', id: 'pw', autocomplete: 'current-password' });
+  const btn = el('button', { class: 'btn primary', type: 'submit', style: 'width:100%;padding:12px' }, 'Log in');
+  const form = el('form', { class: 'login', onsubmit: async e => {
+    e.preventDefault(); btn.disabled = true; err.classList.add('hidden');
+    try { const r = await post('/api/login', { email: email.value, password: pw.value }); S.user = r.user; await start(); }
+    catch (ex) { err.textContent = ex.message; err.classList.remove('hidden'); }
+    btn.disabled = false;
+  } },
+    el('img', { class: 'logo-img mini', src: '/img/logo-color-tagline.png', alt: 'TaskUs Corporate Services N.V.' }),
+    el('h3', {}, 'Welcome back'), el('p', { class: 'lead' }, 'Log in to your TaskUs workspace.'), err,
+    el('div', { class: 'field' }, el('label', { class: 'lb', for: 'em' }, 'Email'), email),
+    el('div', { class: 'field' }, el('label', { class: 'lb', for: 'pw' }, 'Password'), pw), btn,
+    el('div', { class: 'demo-cta' }, el('div', { class: 'small muted', style: 'margin-bottom:8px' }, 'Want to see it working for your business?'),
+      el('button', { type: 'button', class: 'btn', onclick: requestDemo }, icon('mail', 's'), 'Request a demo')),
+    el('p', { class: 'tiny muted', style: 'text-align:center;margin:16px 0 0' }, 'TaskUs Corporate Services N.V. - Paramaribo, Suriname'));
+  const feat = (ic, t, s) => el('div', {}, el('span', { class: 'fi' }, icon(ic)), el('span', {}, el('b', {}, t), s));
+  const hero = el('section', { class: 'l-hero' },
+    el('img', { class: 'logo-img', src: '/img/logo-white-tagline.png', alt: 'TaskUs Corporate Services N.V. - On the record. On time.' }),
+    el('div', {}, el('h2', {}, 'Every deadline, client and meeting. ', el('em', {}, 'On the record.')),
+      el('p', {}, 'One workspace for accounting, BTW, HR, audit and projects, with alerts that reach your team before a date is missed.'),
+      el('div', { class: 'feat' },
+        feat('clock', 'Deadlines that repeat', 'BTW, payroll and filings come back on their own.'),
+        feat('bell', 'Alerts everywhere', 'In-app, email, WhatsApp and phone calendar.'),
+        feat('users', 'Client portal', 'Clients see what you share and send requests.'),
+        feat('share', 'Social planner', 'Plan and approve posts in English and Dutch.'))),
+    el('div', { class: 'l-foot' }, 'Built by TaskUs for TaskUs - Paramaribo, Suriname'));
+  root.appendChild(el('div', { class: 'login-wrap' }, hero, el('div', { class: 'l-form' }, form)));
+  email.focus();
+}
+function forcePasswordChange() {
+  formModal({
+    title: 'Choose your own password', locked: true, submitLabel: 'Save password',
+    fields: [{ name: 'old', label: 'Temporary password', type: 'password', required: true }, { name: 'new', label: 'New password (at least 10 characters)', type: 'password', required: true }, { name: 'again', label: 'Repeat new password', type: 'password', required: true }],
+    extra: () => el('p', { class: 'small muted' }, 'For your security you must replace the temporary password before using TaskUs Hub.'),
+    onSubmit: async v => {
+      if (v.new !== v.again) throw new Error('The two new passwords are not the same');
+      await post('/api/password', { old: v.old, new: v.new }); S.user.must_change = 0; toast('Password changed'); await start();
+    },
+  });
+}
+
+// ------------------------------------------------------------------ router
+const VIEWS = {};
+async function route() {
+  if (!S.user) return;
+  if (S.user.must_change) { $('#app').replaceChildren(el('div', { class: 'login-wrap' })); forcePasswordChange(); return; }
+  if (S.user.role === 'client') return renderPortal();
+  const parts = (location.hash.replace(/^#\/?/, '') || 'dashboard').split('/');
+  const name = VIEWS[parts[0]] ? parts[0] : 'dashboard';
+  S.view = name;
+  await refreshUnread();
+  const holder = el('div', {}, el('div', { class: 'empty' }, 'Loading...'));
+  shell(holder, name === 'team' || name === 'settings' ? name : name);
+  try {
+    const node = await VIEWS[name](parts.slice(1));
+    holder.replaceChildren(node);
+  } catch (e) { holder.replaceChildren(el('div', { class: 'err' }, e.message)); }
+}
+function rerender() { return route(); }
+window.addEventListener('hashchange', route);
+
+// ------------------------------------------------------------------ dashboard
+VIEWS.dashboard = async () => {
+  const mine = sessionStorageGet('mine') === '1';
+  const d = await get('/api/dashboard' + (mine ? '?mine=1' : ''));
+  const hr = parseInt(new Date().toLocaleTimeString('en-GB', { hour: '2-digit', hour12: false, timeZone: S.meta.timezone }), 10);
+  const hello = (hr < 12 ? 'Good morning' : hr < 18 ? 'Good afternoon' : 'Good evening') + ', ' + S.user.name.split(' ')[0];
+  const needs = d.overdue.length + d.soon.length;
+  const postsNeed = d.posts.filter(p => p.status === 'idea' || p.status === 'draft').length;
+  const toggle = el('div', { class: 'tabs' }, ['Everyone', 'Mine'].map(t => el('button', { class: (t === 'Mine') === mine ? 'on' : '', onclick: () => { sessionStorageSet('mine', t === 'Mine' ? '1' : '0'); rerender(); } }, t)));
+  const wrap = el('div', {});
+  wrap.appendChild(el('div', { class: 'hero rise' },
+    el('div', { class: 'top' }, el('div', {},
+      el('div', { class: 'pill' }, el('i'), d.overdue.length ? `${d.overdue.length} overdue - act today` : needs ? `${needs} due in the next 7 days` : 'Everything on track'),
+      el('h1', {}, hello), el('div', { class: 'sub' }, fmtLong(d.today) + ' - On the record. On time.')), toggle),
+    el('div', { class: 'actions' },
+      el('button', { class: 'btn gold', onclick: () => itemForm(null, rerender) }, icon('plus', 's'), 'Deadline / task'),
+      el('button', { class: 'btn', onclick: () => meetingForm(null, rerender) }, icon('plus', 's'), 'Meeting'),
+      el('button', { class: 'btn', onclick: () => clientForm(null, id => { location.hash = '#/clients/' + id; }) }, icon('plus', 's'), 'Client'),
+      el('button', { class: 'btn', onclick: () => postForm(null, rerender) }, icon('plus', 's'), 'Social post'))));
+  const stat = (n, l, cls, href, ic, i) => { const num = el('div', { class: 'n' }, '0'); countUp(num, n);
+    return el('button', { class: 'stat rise ' + (cls || ''), style: '--d:' + (i + 1), onclick: () => { location.hash = href; } }, el('div', { class: 'chip-i' }, icon(ic)), num, el('div', { class: 'l' }, l)); };
+  wrap.appendChild(el('div', { class: 'grid g4 mb' },
+    stat(d.overdue.length, 'Overdue', d.overdue.length ? 'bad' : 'good', '#/deadlines', 'alert', 0), stat(d.soon.length, 'Due in the next 7 days', 'amb', '#/deadlines', 'clock', 1),
+    stat(d.meetings.length, 'Meetings in the next 7 days', '', '#/meetings', 'cal', 2), stat(postsNeed, 'Social posts needing approval', postsNeed ? 'amb' : 'good', '#/social', 'share', 3)));
+  const itemList = (arr, empty) => arr.length ? el('div', { class: 'list' }, arr.map(i => itemRow(i, { after: rerender }))) : el('div', { class: 'empty' }, empty);
+  const cardHead = t => el('div', { class: 'card-head', style: 'padding:16px 18px 0' }, el('h3', {}, t));
+  const left = el('div', { class: 'grid', style: 'align-content:start' },
+    el('div', { class: 'card flush rise', style: '--d:4' }, cardHead('Overdue'), itemList(d.overdue, 'Nothing overdue.')),
+    el('div', { class: 'card flush rise', style: '--d:5' }, cardHead('Coming up this week'), itemList(d.soon, 'Nothing due in the next 7 days.')));
+  // timeline: next meetings and open deadlines in date order
+  const ev = [...d.overdue.map(i => ({ k: 'r', date: i.due_date, sort: i.due_date + ' 00:00', when: rel(i.due_date).text, t: i.title, s: i.client_name || i.service || '', go: () => itemForm(i, rerender) })),
+    ...d.soon.map(i => ({ k: 'd', date: i.due_date, sort: i.due_date + ' 08:00', when: rel(i.due_date).text, t: i.title, s: i.client_name || i.service || '', go: () => itemForm(i, rerender) })),
+    ...d.meetings.map(m => ({ k: 'm', date: m.start.slice(0, 10), sort: m.start, when: (m.start.slice(0, 10) === S.today ? 'Today' : fmtDate(m.start)) + ' ' + fmtTime(m.start), t: m.title, s: m.client_name || m.location || 'Meeting', go: () => meetingForm(m, rerender) }))]
+    .sort((a, b) => a.sort < b.sort ? -1 : 1).slice(0, 7);
+  const tl = ev.length ? el('div', { class: 'tl' }, ev.map(e => el('div', { class: 'it ' + e.k, onclick: e.go }, el('div', { class: 'when' }, e.when), el('div', {}, el('div', { class: 'tt' }, e.t), e.s ? el('div', { class: 'ts' }, e.s) : null)))) : el('div', { class: 'empty' }, 'Nothing scheduled.');
+  const done = d.stats.done_30d, openAll = d.stats.open_items, onSched = Math.max(0, openAll - d.overdue.length), pct = openAll ? Math.round(onSched / openAll * 100) : 100;
+  const legend = (c, l, n) => el('span', {}, el('i', { style: 'background:' + c }), l, el('b', {}, ' ' + n));
+  const health = el('div', { class: 'card rise', style: '--d:5' }, el('h3', {}, 'Work on schedule'),
+    el('div', { class: 'ringcard' }, ring(pct, pct + ' percent of open work is on schedule'), el('div', { class: 'legend' },
+      legend('#1B8A8F', 'On schedule', onSched), legend('#C23B31', 'Overdue', d.overdue.length), legend('#E8A33D', 'Done in 30 days', done))),
+    el('div', { class: 'tiny muted mt-s' }, 'Share of open deadlines and tasks that are not past their due date.'));
+  const posts = d.posts.length ? el('div', { class: 'list' }, d.posts.map(p => el('div', { class: 'li click', onclick: () => postForm(p, rerender) },
+    el('div', { class: 'grow' }, el('div', { class: 't' }, p.title), el('div', { class: 'meta' }, el('span', {}, p.platform), el('span', { class: 'badge ' + postBadge(p.status) }, p.status), p.owner_name ? el('span', {}, p.owner_name.split(' ')[0]) : null)),
+    el('div', { class: 'due ' + (diffDays(p.scheduled_date, S.today) < 0 ? 'over' : '') }, rel(p.scheduled_date).text)))) : el('div', { class: 'empty' }, 'No posts scheduled this week.');
+  const maxOpen = Math.max(1, ...d.workload.map(w => w.open_items));
+  const wl = d.workload.map(w => { const a = el('i', { class: 'a', style: 'width:0' }), b = el('i', { class: 'b', style: 'width:0' });
+    requestAnimationFrame(() => requestAnimationFrame(() => { a.style.width = (w.open_items - w.overdue) / maxOpen * 100 + '%'; b.style.width = w.overdue / maxOpen * 100 + '%'; }));
+    return el('div', { class: 'wl' }, el('div', { class: 'who' }, el('span', { class: 'avatar sm' }, initials(w.name)), w.name.split(' ')[0]),
+      el('div', { class: 'bar', title: `${w.open_items} open, ${w.overdue} overdue` }, a, b), el('div', { class: 'small muted' }, `${w.open_items}` + (w.overdue ? ` (${w.overdue}!)` : ''))); });
+  const right = el('div', { class: 'grid', style: 'align-content:start' },
+    el('div', { class: 'card flush rise', style: '--d:4' }, cardHead('Up next'), tl),
+    health,
+    el('div', { class: 'card flush rise', style: '--d:6' }, cardHead('Social media'), posts),
+    el('div', { class: 'card rise', style: '--d:7' }, el('h3', {}, 'Team workload'), wl, el('div', { class: 'tiny muted' }, 'Open items per person. Red = overdue.'),
+      el('div', { class: 'small muted mt-s' }, `${d.stats.clients_active} active clients - ${d.stats.prospects} prospects - ${d.stats.done_30d} items completed in 30 days`)));
+  wrap.appendChild(el('div', { class: 'grid g21' }, left, right));
+  return wrap;
+};
+function sessionStorageGet(k) { try { return sessionStorage.getItem('hub_' + k); } catch (e) { return null; } }
+function sessionStorageSet(k, v) { try { sessionStorage.setItem('hub_' + k, v); } catch (e) { /* ignore */ } }
+const postBadge = s => ({ idea: '', draft: 'amber', approved: 'blue', posted: 'green' }[s] || '');
+
+// ------------------------------------------------------------------ clients
+function clientForm(c, after) {
+  c = c || {};
+  const isNew = !c.id;
+  return formModal({
+    title: isNew ? 'New client' : 'Edit client', wide: true, submitLabel: isNew ? 'Add client' : 'Save',
+    values: Object.assign({ type: 'SME', status: 'active', owner_id: S.user.id, services: [] }, c, { owner_id: c.owner_id || (isNew ? S.user.id : '') }),
+    fields: [
+      { name: 'name', label: 'Company name', required: true, max: 120 },
+      { name: 'type', label: 'Type', type: 'select', options: S.meta.client_types, half: true },
+      { name: 'status', label: 'Status', type: 'select', options: S.meta.client_status.map(s => ({ value: s, label: cap(s) })), half: true },
+      { name: 'industry', label: 'Industry', half: true }, { name: 'owner_id', label: 'Account manager', type: 'select', options: userOpts('- None -'), half: true },
+      { name: 'email', label: 'Main email', type: 'email', half: true }, { name: 'phone', label: 'Main phone', type: 'tel', half: true },
+      { name: 'address', label: 'Address' },
+      { name: 'services', label: 'Services we provide', type: 'checks', options: S.meta.services },
+      { name: 'notes', label: 'Notes (internal only)', type: 'textarea' },
+    ],
+    onSubmit: async v => {
+      const body = Object.assign({}, v, { owner_id: v.owner_id || null });
+      if (isNew) { const r = await post('/api/clients', body); await loadMeta(); toast('Client added'); if (after) after(r.id); }
+      else { await put('/api/clients/' + c.id, body); await loadMeta(); toast('Saved'); if (after) after(c.id); }
+    },
+  });
+}
+
+VIEWS.clients = async (p) => {
+  if (p[0]) return clientDetail(parseInt(p[0], 10));
+  const f = { q: '', status: sessionStorageGet('cstatus') || '' };
+  const listBox = el('div', {});
+  let all = [];
+  const draw = () => {
+    const q = f.q.toLowerCase();
+    const arr = all.filter(c => (!q || (c.name + ' ' + c.industry + ' ' + c.email).toLowerCase().includes(q)));
+    listBox.replaceChildren(arr.length ? el('div', { class: 'grid g3' }, arr.map(c => el('div', { class: 'card client-card', onclick: () => { location.hash = '#/clients/' + c.id; } },
+      el('div', { class: 'row between' }, el('div', { class: 'nm' }, c.name), el('span', { class: 'badge ' + STATUS_BADGE[c.status] }, cap(c.status))),
+      el('div', { class: 'small muted' }, [c.type, c.industry].filter(Boolean).join(' - ')),
+      el('div', {}, c.services.map(s => el('span', { class: 'chip' }, s.replace(' (ITSOFTLAB360)', '')))),
+      el('div', { class: 'row between small', style: 'margin-top:auto' },
+        el('span', { class: c.overdue_items ? 'badge red' : 'muted' }, c.overdue_items ? `${c.overdue_items} overdue` : `${c.open_items} open`),
+        c.next_due ? el('span', { class: 'muted' }, 'Next: ' + fmtDate(c.next_due)) : el('span', { class: 'muted' }, 'Nothing scheduled')),
+      c.owner_name ? el('div', { class: 'tiny muted' }, 'Account manager: ' + c.owner_name) : null))) : el('div', { class: 'card empty' }, 'No clients match. Add your first client with the button above.'));
+  };
+  const load = async () => { all = await get('/api/clients' + qs({ status: f.status })); draw(); };
+  const search = el('input', { type: 'text', class: 'search', placeholder: 'Search clients...', oninput: e => { f.q = e.target.value; draw(); } });
+  const st = el('select', { onchange: e => { f.status = e.target.value; sessionStorageSet('cstatus', f.status); load(); } },
+    el('option', { value: '' }, 'All active'), S.meta.client_status.map(s => el('option', { value: s }, cap(s))));
+  st.value = f.status;
+  await load();
+  return el('div', {}, head('Clients', 'Everyone TaskUs works for - and what we do for them.', el('button', { class: 'btn gold', onclick: () => clientForm(null, id => { location.hash = '#/clients/' + id; }) }, icon('plus', 's'), 'Add client')),
+    el('div', { class: 'toolbar' }, search, st), listBox);
+};
+
+async function clientDetail(id) {
+  const c = await get('/api/clients/' + id);
+  const after = rerender;
+  const open = c.items.filter(i => i.status !== 'done'); const done = c.items.filter(i => i.status === 'done').slice(0, 8);
+  const contacts = c.contacts.length ? c.contacts.map(ct => el('div', { class: 'li click', onclick: () => contactForm(id, ct, after) },
+    el('div', { class: 'grow' }, el('div', { class: 't' }, ct.name, ct.is_primary ? el('span', { class: 'badge gold', style: 'margin-left:8px' }, 'Main contact') : null),
+      el('div', { class: 'meta' }, ct.role ? el('span', {}, ct.role) : null, ct.email ? el('a', { href: 'mailto:' + ct.email, onclick: e => e.stopPropagation() }, ct.email) : null, ct.phone ? el('a', { href: 'tel:' + ct.phone.replace(/[^+\d]/g, ''), onclick: e => e.stopPropagation() }, ct.phone) : null)))) : [el('div', { class: 'empty' }, 'No contacts yet.')];
+  const portal = S.user.role === 'director' ? el('div', { class: 'card' },
+    el('div', { class: 'card-head' }, el('h3', {}, 'Client portal'), el('button', { class: 'btn sm', onclick: () => portalUserForm(id, after) }, icon('plus', 's'), 'Create login')),
+    el('p', { class: 'small muted', style: 'margin-top:0' }, 'Lets this client log in and see only the deadlines and meetings you mark as shared.'),
+    c.portal_users.length ? c.portal_users.map(u => el('div', { class: 'row between small', style: 'padding:4px 0' }, el('span', {}, u.name + ' - ' + u.email), el('span', { class: 'badge ' + (u.active ? 'green' : '') }, u.active ? 'Active' : 'Off'))) : el('div', { class: 'small muted' }, 'No client logins yet.')) : null;
+  const meets = c.meetings.length ? el('div', { class: 'list' }, c.meetings.slice(0, 8).map(m => meetingRow(m, after, true))) : el('div', { class: 'empty' }, 'No meetings yet.');
+  return el('div', {},
+    el('div', { class: 'row mb' }, el('a', { href: '#/clients', class: 'btn sm ghost' }, icon('left', 's'), 'All clients')),
+    head(c.name, [c.type, c.industry].filter(Boolean).join(' - '), el('span', { class: 'badge ' + STATUS_BADGE[c.status] }, cap(c.status)), el('button', { class: 'btn', onclick: () => clientForm(c, after) }, 'Edit')),
+    el('div', { class: 'grid g12' },
+      el('div', { class: 'grid', style: 'align-content:start' },
+        el('div', { class: 'card' }, el('h3', {}, 'Profile'), el('dl', { class: 'kv', style: 'margin:0' },
+          el('dt', {}, 'Account manager'), el('dd', {}, c.owner_name || '-'), el('dt', {}, 'Email'), el('dd', {}, c.email ? el('a', { href: 'mailto:' + c.email }, c.email) : '-'),
+          el('dt', {}, 'Phone'), el('dd', {}, c.phone || '-'), el('dt', {}, 'Address'), el('dd', {}, c.address || '-'),
+          el('dt', {}, 'Services'), el('dd', {}, c.services.length ? c.services.map(s => el('span', { class: 'chip' }, s)) : '-'),
+          el('dt', {}, 'Notes'), el('dd', { style: 'white-space:pre-wrap' }, c.notes || '-'))),
+        el('div', { class: 'card flush' }, el('div', { class: 'card-head', style: 'padding:16px 18px 0' }, el('h3', {}, 'Contacts'), el('button', { class: 'btn sm', onclick: () => contactForm(id, null, after) }, icon('plus', 's'), 'Add')), contacts),
+        portal),
+      el('div', { class: 'grid', style: 'align-content:start' },
+        el('div', { class: 'card flush' }, el('div', { class: 'card-head', style: 'padding:16px 18px 0' }, el('h3', {}, 'Deadlines & tasks'),
+          el('button', { class: 'btn sm gold', onclick: () => itemForm({ client_id: id, owner_id: c.owner_id || S.user.id }, after) }, icon('plus', 's'), 'Add')),
+          open.length ? el('div', { class: 'list' }, open.map(i => itemRow(i, { hideClient: true, after }))) : el('div', { class: 'empty' }, 'Nothing open for this client.'),
+          done.length ? el('div', {}, el('div', { class: 'sect' }, 'Recently done'), el('div', { class: 'list' }, done.map(i => itemRow(i, { hideClient: true, after })))) : null),
+        el('div', { class: 'card flush' }, el('div', { class: 'card-head', style: 'padding:16px 18px 0' }, el('h3', {}, 'Meetings'),
+          el('button', { class: 'btn sm', onclick: () => meetingForm({ client_id: id }, after) }, icon('plus', 's'), 'Schedule')), meets))));
+}
+function contactForm(clientId, ct, after) {
+  ct = ct || {};
+  formModal({
+    title: ct.id ? 'Edit contact' : 'New contact', values: ct, submitLabel: 'Save',
+    fields: [{ name: 'name', label: 'Name', required: true }, { name: 'role', label: 'Role', half: true }, { name: 'is_primary', type: 'checkbox', label: 'Main contact', half: true },
+      { name: 'email', label: 'Email', type: 'email', half: true }, { name: 'phone', label: 'Phone', type: 'tel', half: true }],
+    onSubmit: async v => { if (ct.id) await put('/api/contacts/' + ct.id, v); else await post(`/api/clients/${clientId}/contacts`, v); toast('Saved'); after(); },
+    danger: ct.id ? { label: 'Delete', run: async () => new Promise(res => confirmBox('Delete contact?', ct.name + ' will be removed from this client.', 'Delete', async () => { await del('/api/contacts/' + ct.id); after(); res(true); })) } : null,
+  });
+}
+function portalUserForm(clientId, after) {
+  formModal({
+    title: 'Create client login', submitLabel: 'Create login',
+    fields: [{ name: 'name', label: "Client person's name", required: true }, { name: 'email', label: 'Their email (this is their login)', type: 'email', required: true }],
+    extra: () => el('p', { class: 'small muted' }, 'They will only see deadlines and meetings you tick as "show to client", and can send requests to TaskUs.'),
+    onSubmit: async (v, m) => { const r = await post(`/api/clients/${clientId}/portal-user`, v); m.close(); secretBox('Client login created', 'Give these to your client. Send them separately from the website address.', r.email, r.temp_password); after(); return false; },
+  });
+}
+
+// ------------------------------------------------------------------ deadlines & tasks
+VIEWS.deadlines = async (p) => {
+  if (p[0]) { const it = await get('/api/items/' + parseInt(p[0], 10)).catch(() => null); history.replaceState(null, '', '#/deadlines'); if (it) setTimeout(() => itemForm(it, rerender), 0); }
+  const F = JSON.parse(sessionStorageGet('dl_filters') || 'null') || { owner: '', client: '', status: 'active', kind: '', view: 'list' };
+  const cal = { year: parseD(S.today).getFullYear(), month: parseD(S.today).getMonth() };
+  const box = el('div', {});
+  const save = () => sessionStorageSet('dl_filters', JSON.stringify(F));
+  const load = async () => {
+    const q = { owner: F.owner === 'me' ? S.user.id : F.owner, client: F.client, status: F.status === 'all' ? '' : F.status, kind: F.kind };
+    const items = await get('/api/items' + qs(q));
+    box.replaceChildren(F.view === 'month' ? drawMonth(items) : drawList(items));
+  };
+  const drawList = items => {
+    if (!items.length) return el('div', { class: 'card empty' }, 'Nothing here. Add a deadline or task with the button above.');
+    const groups = [['Overdue', i => i.status !== 'done' && diffDays(i.due_date, S.today) < 0, 'red'], ['Today', i => i.status !== 'done' && diffDays(i.due_date, S.today) === 0],
+      ['Next 7 days', i => i.status !== 'done' && diffDays(i.due_date, S.today) > 0 && diffDays(i.due_date, S.today) <= 7], ['Later', i => i.status !== 'done' && diffDays(i.due_date, S.today) > 7], ['Done', i => i.status === 'done']];
+    const card = el('div', { class: 'card flush' });
+    groups.forEach(([label, fn, cls]) => { const arr = items.filter(fn); if (!arr.length) return; card.appendChild(el('div', { class: 'sect ' + (cls || '') }, `${label} (${arr.length})`)); arr.forEach(i => card.appendChild(itemRow(i, { after: load }))); });
+    return card;
+  };
+  const drawMonth = items => {
+    const evs = {};
+    items.forEach(i => (evs[i.due_date] = evs[i.due_date] || []).push({ label: i.title, title: `${i.title}${i.client_name ? ' - ' + i.client_name : ''}`, cls: i.status === 'done' ? 'green done' : diffDays(i.due_date, S.today) < 0 ? 'red' : i.kind === 'task' ? 'blue' : '', item: i }));
+    const wrap = el('div', {});
+    const redraw = () => { wrap.replaceChildren(monthNav(cal, redraw), monthGrid({ year: cal.year, month: cal.month, events: evs, onEvent: e => itemForm(e.item, load), onDay: d => itemForm({ due_date: d }, load) })); };
+    redraw(); return wrap;
+  };
+  const sel = (key, opts) => { const s = el('select', { onchange: e => { F[key] = e.target.value; save(); load(); } }, opts.map(o => el('option', { value: o[0] }, o[1]))); s.value = F[key]; return s; };
+  const bar = el('div', { class: 'toolbar' },
+    sel('owner', [['', 'Everyone'], ['me', 'Mine'], ...S.meta.users.filter(u => u.id !== S.user.id).map(u => [u.id, u.name])]),
+    sel('client', [['', 'All clients'], ...S.meta.clients.map(c => [c.id, c.name])]),
+    sel('status', [['active', 'Not done yet'], ['done', 'Done'], ['all', 'Everything']]), sel('kind', [['', 'Deadlines and tasks'], ['deadline', 'Deadlines only'], ['task', 'Tasks only']]),
+    el('div', { class: 'tabs', style: 'margin-left:auto' }, [['list', 'List'], ['month', 'Month']].map(([v, l]) => el('button', { class: F.view === v ? 'on' : '', onclick: e => { F.view = v; save(); rerender(); } }, l))));
+  await load();
+  return el('div', {}, head('Deadlines & tasks', 'Everything with a date - BTW, payroll, audits and follow-ups.', el('button', { class: 'btn gold', onclick: () => itemForm(null, load) }, icon('plus', 's'), 'Add')), bar, box);
+};
+
+// ------------------------------------------------------------------ meetings
+function meetingRow(m, after, showDate) {
+  const d = m.start.slice(0, 10);
+  return el('div', { class: 'li click', onclick: () => meetingForm(m, after) },
+    el('div', { style: 'min-width:54px;text-align:center' }, el('div', { class: 't', style: 'font-size:17px' }, fmtTime(m.start)), el('div', { class: 'tiny muted' }, m.duration_min + ' min')),
+    el('div', { class: 'grow' }, el('div', { class: 't' }, m.title, m.status !== 'scheduled' ? el('span', { class: 'badge ' + (m.status === 'held' ? 'green' : 'red'), style: 'margin-left:8px' }, m.status) : null),
+      el('div', { class: 'meta' }, m.client_name ? el('span', {}, m.client_name) : null, m.location ? el('span', {}, m.location) : null, m.shared ? el('span', { class: 'badge gold' }, 'Client can see') : null)),
+    el('div', { class: 'due' }, rel(d).text, showDate ? null : null));
+}
+function meetingForm(m, after) {
+  m = m || {}; const isNew = !m.id;
+  const base = new Date(); const defStart = S.today + 'T10:00';
+  const values = Object.assign({ start: defStart, duration_min: 60, owner_id: S.user.id, attendee_ids: [S.user.id], status: 'scheduled' }, m);
+  if (values.owner_id === null) values.owner_id = ''; if (values.client_id === null) values.client_id = '';
+  return formModal({
+    title: isNew ? 'Schedule a meeting' : 'Meeting', wide: true, submitLabel: isNew ? 'Schedule' : 'Save', values,
+    fields: [
+      { name: 'title', label: 'Meeting title', required: true, max: 160 },
+      { name: 'start', label: 'Starts', type: 'datetime-local', required: true, half: true }, { name: 'duration_min', label: 'Length (minutes)', type: 'number', half: true },
+      { name: 'client_id', label: 'Client', type: 'select', options: clientOpts(), half: true }, { name: 'location', label: 'Where (or video link)', half: true },
+      { name: 'owner_id', label: 'Organiser', type: 'select', options: userOpts('- None -'), half: true },
+      ...(isNew ? [] : [{ name: 'status', label: 'Status', type: 'select', options: [{ value: 'scheduled', label: 'Scheduled' }, { value: 'held', label: 'Held' }, { value: 'cancelled', label: 'Cancelled' }], half: true }]),
+      { name: 'attendee_ids', label: 'TaskUs attendees', type: 'checks', options: S.meta.users.map(u => ({ value: u.id, label: u.name })) },
+      { name: 'external_attendees', label: 'Others attending (client side)' },
+      { name: 'agenda', label: 'Agenda', type: 'textarea', rows: 3 }, { name: 'notes', label: 'Notes and decisions', type: 'textarea', rows: 5 },
+      { name: 'shared', type: 'checkbox', label: 'Show this meeting to the client in their portal' },
+    ],
+    extra: isNew ? null : () => followupPanel(m, after),
+    onSubmit: async v => {
+      const body = Object.assign({}, v, { owner_id: v.owner_id || null, client_id: v.client_id || null, attendee_ids: v.attendee_ids.map(Number), duration_min: parseInt(v.duration_min, 10) || 60 });
+      if (isNew) { await post('/api/meetings', body); toast('Meeting scheduled'); } else { await put('/api/meetings/' + m.id, body); toast('Saved'); }
+      after();
+    },
+    danger: isNew ? null : { label: 'Delete', run: async () => new Promise(res => confirmBox('Delete meeting?', 'This removes the meeting and its notes. Follow-up tasks stay.', 'Delete', async () => { await del('/api/meetings/' + m.id); after(); res(true); })) },
+  });
+}
+function followupPanel(m, after) {
+  const list = el('div', {});
+  const draw = async () => {
+    const full = await get('/api/meetings/' + m.id);
+    list.replaceChildren(...(full.followups.length ? full.followups.map(f => el('div', { class: 'row between small', style: 'padding:5px 0;border-bottom:1px solid var(--line)' },
+      el('span', { style: f.status === 'done' ? 'text-decoration:line-through;color:var(--muted)' : '' }, f.title), el('span', { class: 'muted' }, [f.owner_name && f.owner_name.split(' ')[0], fmtDate(f.due_date)].filter(Boolean).join(' - ')))) : [el('div', { class: 'small muted' }, 'No follow-ups yet.')]));
+  };
+  draw();
+  const t = el('input', { type: 'text', placeholder: 'e.g. Send revised quote' });
+  const d = el('input', { type: 'date', value: ymd(new Date(parseD(S.today).getTime() + 3 * 86400000)) });
+  const o = el('select', {}, userOpts().map(u => el('option', { value: u.value }, u.label))); o.value = S.user.id;
+  const addBtn = el('button', { class: 'btn sm', type: 'button', onclick: async () => {
+    if (!t.value.trim()) return toast('Type the follow-up first', true);
+    try { await post(`/api/meetings/${m.id}/followups`, { title: t.value, due_date: d.value, owner_id: o.value }); t.value = ''; toast('Follow-up added to Deadlines & tasks'); draw(); } catch (e) { toast(e.message, true); }
+  } }, 'Add follow-up');
+  return el('div', { class: 'card', style: 'background:var(--cream2);margin-top:6px' }, el('h3', { style: 'font-size:17px' }, 'Follow-ups from this meeting'), list,
+    el('div', { class: 'frow mt-s' }, t, el('div', { class: 'row' }, d, o)), el('div', { class: 'mt-s' }, addBtn));
+}
+VIEWS.meetings = async (p) => {
+  if (p[0]) { const m = await get('/api/meetings/' + parseInt(p[0], 10)).catch(() => null); history.replaceState(null, '', '#/meetings'); if (m) setTimeout(() => meetingForm(m, rerender), 0); }
+  const F = { when: sessionStorageGet('mt_when') || 'upcoming' };
+  const box = el('div', {});
+  const load = async () => {
+    const arr = await get('/api/meetings?when=' + F.when);
+    if (!arr.length) { box.replaceChildren(el('div', { class: 'card empty' }, F.when === 'upcoming' ? 'No upcoming meetings. Schedule one with the button above.' : 'No past meetings yet.')); return; }
+    const card = el('div', { class: 'card flush' }); let last = '';
+    arr.forEach(m => { const d = m.start.slice(0, 10); if (d !== last) { card.appendChild(el('div', { class: 'sect' }, fmtLong(d))); last = d; } card.appendChild(meetingRow(m, load, true)); });
+    box.replaceChildren(card);
+  };
+  const tabs = el('div', { class: 'tabs' }, [['upcoming', 'Upcoming'], ['past', 'Past']].map(([v, l]) => el('button', { class: F.when === v ? 'on' : '', onclick: () => { sessionStorageSet('mt_when', v); rerender(); } }, l)));
+  await load();
+  return el('div', {}, head('Meetings', 'Schedule, take notes, and turn decisions into follow-ups.', el('button', { class: 'btn gold', onclick: () => meetingForm(null, load) }, icon('plus', 's'), 'Schedule meeting')), el('div', { class: 'toolbar' }, tabs), box);
+};
+
+// ------------------------------------------------------------------ social media
+function postForm(p, after) {
+  p = p || {}; const isNew = !p.id;
+  const values = Object.assign({ platform: 'Both', language: 'Both', status: 'idea', owner_id: S.user.id }, p); if (values.owner_id === null) values.owner_id = '';
+  const counter = (ta, max) => { const c = el('div', { class: 'tiny muted' }); const up = () => { c.textContent = `${ta.value.length} / ${max} characters`; c.style.color = ta.value.length > max ? 'var(--red)' : ''; }; ta.addEventListener('input', up); up(); return c; };
+  return formModal({
+    title: isNew ? 'New social post' : 'Social post', wide: true, submitLabel: isNew ? 'Add' : 'Save', values,
+    fields: [
+      { name: 'title', label: 'Post idea / title', required: true, max: 160 },
+      { name: 'platform', label: 'Where', type: 'select', options: ['Facebook', 'Instagram', 'Both'], half: true }, { name: 'scheduled_date', label: 'Post on', type: 'date', half: true },
+      { name: 'status', label: 'Stage', type: 'select', options: [{ value: 'idea', label: 'Idea' }, { value: 'draft', label: 'Draft written' }, { value: 'approved', label: 'Approved' }, { value: 'posted', label: 'Posted' }], half: true },
+      { name: 'owner_id', label: 'Responsible', type: 'select', options: userOpts('- None -'), half: true },
+      { name: 'language', label: 'Languages', type: 'select', options: [{ value: 'Both', label: 'English and Dutch' }, { value: 'EN', label: 'English only' }, { value: 'NL', label: 'Dutch only' }] },
+      { name: 'caption_en', label: 'Caption - English', type: 'textarea', rows: 4, max: 2200 }, { name: 'caption_nl', label: 'Caption - Nederlands', type: 'textarea', rows: 4, max: 2200 },
+      { name: 'notes', label: 'Notes (image idea, hashtags...)', type: 'textarea', rows: 2 },
+    ],
+    extra: b => { const w = el('div', {}); setTimeout(() => { b.caption_en.wrap.appendChild(counter(b.caption_en.ctl, 2200)); b.caption_nl.wrap.appendChild(counter(b.caption_nl.ctl, 2200)); }, 0); return w; },
+    onSubmit: async v => { const body = Object.assign({}, v, { owner_id: v.owner_id || null, scheduled_date: v.scheduled_date || '' }); if (isNew) await post('/api/social', body); else await put('/api/social/' + p.id, body); toast('Saved'); after(); },
+    danger: isNew ? null : { label: 'Delete', run: async () => new Promise(res => confirmBox('Delete post?', 'This removes the post idea and captions.', 'Delete', async () => { await del('/api/social/' + p.id); after(); res(true); })) },
+  });
+}
+VIEWS.social = async () => {
+  const view = sessionStorageGet('so_view') || 'board';
+  const posts = await get('/api/social');
+  const stages = [['idea', 'Ideas'], ['draft', 'Drafts'], ['approved', 'Approved'], ['posted', 'Posted']];
+  const order = stages.map(s => s[0]);
+  const move = async (p, dir) => { try { await put('/api/social/' + p.id, Object.assign({}, p, { status: order[order.indexOf(p.status) + dir], owner_id: p.owner_id || null, scheduled_date: p.scheduled_date || '' })); rerender(); } catch (e) { toast(e.message, true); } };
+  let body;
+  if (view === 'board') {
+    body = el('div', { class: 'board' }, stages.map(([k, label]) => {
+      const arr = posts.filter(p => p.status === k);
+      return el('div', { class: 'col' }, el('h4', {}, el('span', {}, label), el('span', {}, arr.length)),
+        arr.map(p => el('div', { class: 'post' }, el('div', { class: 't', onclick: () => postForm(p, rerender) }, p.title),
+          el('div', { class: 'meta small muted row wrap gap-s', style: 'margin-top:6px' }, el('span', { class: 'badge navy' }, p.platform), el('span', { class: 'badge' }, p.language === 'Both' ? 'EN + NL' : p.language),
+            p.scheduled_date ? el('span', { class: p.status !== 'posted' && diffDays(p.scheduled_date, S.today) < 0 ? 'badge red' : 'badge' }, fmtDate(p.scheduled_date)) : el('span', { class: 'badge amber' }, 'No date'),
+            p.owner_name ? el('span', {}, p.owner_name.split(' ')[0]) : null),
+          el('div', { class: 'mv' }, order.indexOf(k) > 0 ? el('button', { class: 'btn sm', onclick: () => move(p, -1) }, icon('left', 's')) : el('span'), order.indexOf(k) < 3 ? el('button', { class: 'btn sm', onclick: () => move(p, 1) }, 'Move on ', icon('right', 's')) : el('span')))),
+        arr.length ? null : el('div', { class: 'tiny muted', style: 'padding:8px' }, 'Empty'));
+    }));
+  } else {
+    const cal = { year: parseD(S.today).getFullYear(), month: parseD(S.today).getMonth() }; const wrap = el('div', {});
+    const evs = {}; posts.filter(p => p.scheduled_date).forEach(p => (evs[p.scheduled_date] = evs[p.scheduled_date] || []).push({ label: p.title, cls: { idea: '', draft: '', approved: 'blue', posted: 'green done' }[p.status], post: p }));
+    const redraw = () => wrap.replaceChildren(monthNav(cal, redraw), monthGrid({ year: cal.year, month: cal.month, events: evs, onEvent: e => postForm(e.post, rerender), onDay: d => postForm({ scheduled_date: d }, rerender) }));
+    redraw(); body = wrap;
+  }
+  const tabs = el('div', { class: 'tabs' }, [['board', 'Board'], ['month', 'Calendar']].map(([v, l]) => el('button', { class: view === v ? 'on' : '', onclick: () => { sessionStorageSet('so_view', v); rerender(); } }, l)));
+  return el('div', {}, head('Social media', 'Plan Facebook and Instagram posts in English and Dutch, from idea to posted.', el('button', { class: 'btn gold', onclick: () => postForm(null, rerender) }, icon('plus', 's'), 'New post')), el('div', { class: 'toolbar' }, tabs), body);
+};
+
+// ------------------------------------------------------------------ alerts
+VIEWS.alerts = async () => {
+  const tab = sessionStorageGet('al_tab') || 'notes';
+  const wrap = el('div', {});
+  const isDir = S.user.role === 'director';
+  const tabs = el('div', { class: 'tabs' }, [['notes', 'My alerts'], ['log', 'Emails & WhatsApp'], ...(isDir ? [['act', 'Activity record']] : [])].map(([v, l]) => el('button', { class: tab === v ? 'on' : '', onclick: () => { sessionStorageSet('al_tab', v); rerender(); } }, l)));
+  const actions = [];
+  if (tab === 'notes') actions.push(el('button', { class: 'btn', onclick: async () => { await post('/api/notifications/read', { ids: 'all' }); rerender(); } }, 'Mark all as read'));
+  if (isDir) actions.push(el('button', { class: 'btn', onclick: async () => { try { const r = await post('/api/alerts/run'); toast(r.created ? `${r.created} new alert${r.created === 1 ? '' : 's'} created` : 'All up to date - no new alerts'); rerender(); } catch (e) { toast(e.message, true); } } }, 'Check now'));
+  wrap.appendChild(head('Alerts', 'Reminders for deadlines, meetings and social posts - and a record of what was sent.', actions));
+  wrap.appendChild(el('div', { class: 'toolbar' }, tabs));
+  if (tab === 'notes') {
+    const n = await get('/api/notifications');
+    wrap.appendChild(n.items.length ? el('div', { class: 'card flush' }, n.items.map(x => el('div', { class: 'li click', style: x.read ? '' : 'background:#FFF9EA', onclick: async () => { if (!x.read) await post('/api/notifications/read', { ids: [x.id] }); if (x.link) location.hash = x.link; else rerender(); } },
+      el('span', { class: 'badge ' + ({ overdue: 'red', due: 'amber', meeting: 'blue', social: 'gold', request: 'red', assigned: 'navy' }[x.kind] || '') }, ({ overdue: 'Overdue', due: 'Due', meeting: 'Meeting', social: 'Social', request: 'Request', assigned: 'Assigned' }[x.kind] || 'Info')),
+      el('div', { class: 'grow' }, el('div', { class: x.read ? '' : 't' }, x.message), el('div', { class: 'tiny muted' }, new Date(x.created.replace(' ', 'T') + 'Z').toLocaleString('en-GB', { timeZone: S.meta.timezone, weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })))))) : el('div', { class: 'card empty' }, 'No alerts yet. They appear here as deadlines and meetings come close.'));
+  } else if (tab === 'log') {
+    const log = await get('/api/alert-log');
+    wrap.appendChild(el('div', { class: 'note mb' }, 'Everything is shown in the app. Urgent items (due today, first day overdue, meeting within an hour, client requests) and the morning summary also go by email and WhatsApp. "Preview" means that channel is not connected yet, so nothing was sent - connect it under Settings.'));
+    wrap.appendChild(log.length ? el('div', { class: 'card flush scroll-x' }, el('table', { class: 't' }, el('thead', {}, el('tr', {}, ['When', 'To', 'Channel', 'Status', 'Message'].map(h => el('th', {}, h)))),
+      el('tbody', {}, log.map(l => el('tr', {}, el('td', { class: 'small' }, new Date(l.created.replace(' ', 'T') + 'Z').toLocaleString('en-GB', { timeZone: S.meta.timezone, day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })),
+        el('td', {}, l.user_name || ''), el('td', {}, cap(l.channel)), el('td', {}, el('span', { class: 'badge ' + ({ sent: 'green', preview: 'amber', failed: 'red' }[l.status] || '') , title: l.error }, l.status === 'preview' ? 'Preview' : cap(l.status))),
+        el('td', { class: 'small', style: 'white-space:pre-wrap;max-width:420px' }, (l.subject ? l.subject + '\n' : '') + l.body.slice(0, 260) + (l.error && l.status === 'failed' ? '\nError: ' + l.error : ''))))))) : el('div', { class: 'card empty' }, 'Nothing has been sent yet. Turn on email or WhatsApp under Settings > My alerts.'));
+  } else {
+    const a = await get('/api/activity');
+    wrap.appendChild(a.length ? el('div', { class: 'card flush' }, a.map(x => el('div', { class: 'li' }, el('div', { class: 'grow' }, el('div', {}, x.text), el('div', { class: 'tiny muted' }, (x.user_name || 'System') + ' - ' + new Date(x.created.replace(' ', 'T') + 'Z').toLocaleString('en-GB', { timeZone: S.meta.timezone, day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })))))) : el('div', { class: 'card empty' }, 'No activity yet.'));
+  }
+  return wrap;
+};
+
+// ------------------------------------------------------------------ team (directors)
+VIEWS.team = async () => {
+  if (S.user.role !== 'director') return el('div', { class: 'err' }, 'Only directors can manage logins.');
+  const users = await get('/api/users');
+  const row = u => el('tr', {}, el('td', {}, el('div', { class: 't', style: 'font-weight:500;color:var(--ink)' }, u.name), el('div', { class: 'tiny muted' }, u.title || (u.client_name ? 'Client: ' + u.client_name : ''))),
+    el('td', { class: 'small' }, u.email), el('td', {}, el('span', { class: 'badge ' + (u.role === 'director' ? 'navy' : u.role === 'client' ? 'gold' : '') }, cap(u.role))),
+    el('td', {}, el('span', { class: 'badge ' + (u.active ? 'green' : '') }, u.active ? 'Active' : 'Switched off')),
+    el('td', {}, el('div', { class: 'row gap-s wrap' }, el('button', { class: 'btn sm', onclick: () => userForm(u) }, 'Edit'),
+      el('button', { class: 'btn sm', onclick: () => confirmBox('Reset password?', `A new temporary password will be created for ${u.name}. Their old password stops working immediately.`, 'Reset password', async () => { const r = await post(`/api/users/${u.id}/reset-password`); secretBox('Password reset', 'Give these to ' + u.name + '.', r.email, r.temp_password); }) }, 'Reset password'))));
+  const tbl = list => el('div', { class: 'card flush scroll-x' }, el('table', { class: 't' }, el('thead', {}, el('tr', {}, ['Name', 'Login email', 'Role', 'Status', ''].map(h => el('th', {}, h)))), el('tbody', {}, list.map(row))));
+  return el('div', {}, head('Team & logins', 'Directors see and manage everything. Staff work on clients, deadlines and meetings. Clients only see their own portal.', el('button', { class: 'btn gold', onclick: () => userForm(null) }, icon('plus', 's'), 'Add team member')),
+    el('h3', { class: 'mb' }, 'TaskUs team'), tbl(users.filter(u => u.role !== 'client')),
+    el('h3', { class: 'mb mt' }, 'Client logins'), users.some(u => u.role === 'client') ? tbl(users.filter(u => u.role === 'client')) : el('div', { class: 'card empty' }, 'No client logins yet. Create one from a client\'s page.'));
+};
+function userForm(u) {
+  const isNew = !u;
+  formModal({
+    title: isNew ? 'Add team member' : 'Edit ' + u.name, values: u || { role: 'staff' }, submitLabel: isNew ? 'Create login' : 'Save',
+    fields: [{ name: 'name', label: 'Full name', required: true }, { name: 'email', label: 'Email (their login)', type: 'email', required: isNew, half: true }, { name: 'title', label: 'Job title', half: true },
+      ...(!isNew && u.role === 'client' ? [] : [{ name: 'role', label: 'Access level', type: 'select', options: [{ value: 'staff', label: 'Staff - works on clients, deadlines, meetings' }, { value: 'director', label: 'Director - everything, plus logins and settings' }] }]),
+      { name: 'phone', label: 'Phone', type: 'tel', half: true }, { name: 'whatsapp', label: 'WhatsApp number (with country code)', type: 'tel', half: true },
+      ...(isNew ? [] : [{ name: 'active', type: 'checkbox', label: 'This login is active', hint: 'Switch off when someone leaves. Their history stays.' }])],
+    onSubmit: async (v, m) => {
+      if (isNew) { const r = await post('/api/users', v); await loadMeta(); m.close(); secretBox('Login created', 'Give these to ' + v.name + '.', r.email, r.temp_password); }
+      else { await put('/api/users/' + u.id, Object.assign({}, v, { active: v.active })); await loadMeta(); toast('Saved'); }
+      rerender(); return false;
+    },
+  });
+}
+
+// ------------------------------------------------------------------ settings
+VIEWS.settings = async () => {
+  const me = await get('/api/me');
+  const base = (location.hostname === 'localhost' || location.hostname === '127.0.0.1') && me.lan_urls[1] ? me.lan_urls[1] : location.origin;
+  const calUrl = base + me.cal_path;
+  const wrap = el('div', {});
+  wrap.appendChild(head('Settings', 'Your details, how alerts reach you, and your calendar.'));
+  // my settings
+  const nm = el('input', { type: 'text', value: S.user.name }); const ph = el('input', { type: 'tel', value: S.user.phone || '' }); const wa = el('input', { type: 'tel', value: S.user.whatsapp || '', placeholder: '+597 ...' });
+  const ne = el('input', { type: 'checkbox', checked: !!S.user.notify_email }); const nw = el('input', { type: 'checkbox', checked: !!S.user.notify_whatsapp });
+  const saveBtn = el('button', { class: 'btn primary', onclick: async () => {
+    try { await put('/api/me/prefs', { name: nm.value, phone: ph.value, whatsapp: wa.value, notify_email: ne.checked, notify_whatsapp: nw.checked }); S.user = Object.assign(S.user, (await get('/api/me'))); await loadMeta(); toast('Saved'); } catch (e) { toast(e.message, true); }
+  } }, 'Save my settings');
+  wrap.appendChild(el('div', { class: 'grid g2 mb', style: 'align-items:start' },
+    el('div', { class: 'card' }, el('h3', {}, 'My details and alerts'),
+      el('div', { class: 'field' }, el('label', { class: 'lb' }, 'Name'), nm), el('div', { class: 'frow' }, el('div', { class: 'field' }, el('label', { class: 'lb' }, 'Phone'), ph), el('div', { class: 'field' }, el('label', { class: 'lb' }, 'WhatsApp number'), wa)),
+      el('label', { class: 'switch mb' }, ne, el('span', {}, 'Email me urgent alerts and my morning summary (' + S.user.email + ')')),
+      el('label', { class: 'switch mb' }, nw, el('span', {}, 'WhatsApp me urgent alerts and my morning summary')),
+      el('p', { class: 'small muted' }, 'You always see every alert inside the app. Urgent ones are: due today, first day overdue, a meeting within the hour, and client requests.'), saveBtn),
+    el('div', { class: 'grid' },
+      el('div', { class: 'card' }, el('h3', {}, 'My phone calendar'),
+        el('p', { class: 'small', style: 'margin-top:0' }, 'Your deadlines, tasks, meetings and social posts can appear in your iPhone or Google calendar and update by themselves.'),
+        el('div', { class: 'codebox small' }, calUrl),
+        el('div', { class: 'row wrap mt-s' }, el('button', { class: 'btn sm', onclick: () => copy(calUrl) }, 'Copy link'), el('a', { class: 'btn sm', href: calUrl.replace(/^https?:/, 'webcal:') }, 'Open in calendar app'),
+          el('button', { class: 'btn sm danger', onclick: () => confirmBox('Make a new calendar link?', 'The old link stops working. You will need to subscribe again on your phone.', 'Make new link', async () => { await post('/api/me/calendar-token'); rerender(); }) }, 'New link')),
+        el('p', { class: 'tiny muted' }, 'iPhone: Settings > Calendar > Accounts > Add Account > Other > Add Subscribed Calendar, then paste the link. Your phone must be able to reach this address (same Wi-Fi for now). Keep the link private - anyone with it can see your calendar.')),
+      el('div', { class: 'card' }, el('h3', {}, 'Password'), el('button', { class: 'btn', onclick: () => changePassword() }, 'Change my password')))));
+  if (S.user.role === 'director') wrap.appendChild(await companySettings());
+  return wrap;
+};
+function changePassword() {
+  formModal({ title: 'Change password', submitLabel: 'Change password',
+    fields: [{ name: 'old', label: 'Current password', type: 'password', required: true }, { name: 'new', label: 'New password (at least 10 characters)', type: 'password', required: true }, { name: 'again', label: 'Repeat new password', type: 'password', required: true }],
+    onSubmit: async v => { if (v.new !== v.again) throw new Error('The two new passwords are not the same'); await post('/api/password', { old: v.old, new: v.new }); toast('Password changed'); } });
+}
+async function companySettings() {
+  const s = await get('/api/settings');
+  const inp = (v, o) => el('input', Object.assign({ type: 'text', value: v == null ? '' : v }, o || {}));
+  const days = inp(s.reminder_days.join(', ')); const hh = inp(s.digest_hour, { type: 'number' }); const mm = inp(s.digest_minute, { type: 'number' }); const tz = inp(s.timezone);
+  const gOn = el('input', { type: 'checkbox', checked: s.gmail.enabled }); const gAd = inp(s.gmail.address, { type: 'email', placeholder: 'alerts@taskuscs.com' }); const gPw = inp(s.gmail.app_password, { type: 'password', placeholder: '16-character app password', autocomplete: 'new-password' });
+  const wOn = el('input', { type: 'checkbox', checked: s.whatsapp.enabled }); const wId = inp(s.whatsapp.phone_number_id); const wTk = inp(s.whatsapp.access_token, { type: 'password', autocomplete: 'new-password' }); const wTp = inp(s.whatsapp.template_name, { placeholder: 'optional' }); const wLg = inp(s.whatsapp.template_language, { placeholder: 'en' });
+  const fld = (l, c, hint) => el('div', { class: 'field' }, el('label', { class: 'lb' }, l), c, hint ? el('div', { class: 'hint' }, hint) : null);
+  const collect = () => ({ reminder_days: days.value.split(',').map(x => parseInt(x.trim(), 10)).filter(x => !isNaN(x)), digest_hour: parseInt(hh.value, 10), digest_minute: parseInt(mm.value, 10), timezone: tz.value.trim(),
+    gmail: { enabled: gOn.checked, address: gAd.value, app_password: gPw.value }, whatsapp: { enabled: wOn.checked, phone_number_id: wId.value, access_token: wTk.value, template_name: wTp.value, template_language: wLg.value } });
+  const saveAll = async () => { await put('/api/settings', collect()); toast('Settings saved'); };
+  const test = async ch => { try { await saveAll(); const r = await post('/api/settings/test', { channel: ch }); toast(r.status === 'sent' ? 'Test message sent - check your ' + (ch === 'email' ? 'inbox' : 'WhatsApp') : r.status === 'failed' ? 'Failed: ' + r.detail : 'Preview only: ' + r.detail, r.status === 'failed'); } catch (e) { toast(e.message, true); } };
+  return el('div', { class: 'card mb' }, el('h3', {}, 'Company settings (directors)'),
+    el('div', { class: 'grid g2', style: 'align-items:start' },
+      el('div', {}, el('h3', { style: 'font-size:17px' }, 'Reminders'), fld('Remind before a deadline (days)', days, 'Example: 7, 3, 1, 0 - where 0 means on the day.'),
+        el('div', { class: 'frow' }, fld('Morning summary - hour', hh), fld('Minute', mm)), fld('Time zone', tz, 'Paramaribo is America/Paramaribo'),
+        el('div', { class: 'mt' }, el('h3', { style: 'font-size:17px' }, 'Your data'),
+          el('div', { class: 'row wrap' }, el('button', { class: 'btn', onclick: async () => { const d = await get('/api/export'); const a = el('a', { href: URL.createObjectURL(new Blob([JSON.stringify(d, null, 2)], { type: 'application/json' })), download: 'taskus-hub-export-' + S.today + '.json' }); document.body.appendChild(a); a.click(); a.remove(); } }, 'Download all data'),
+            el('button', { class: 'btn danger', onclick: () => confirmBox('Remove sample data?', 'Removes only the SAMPLE clients, their deadlines, meetings, sample posts and the sample client login. Your own entries stay.', 'Remove sample data', async () => { const r = await del('/api/sample-data'); await loadMeta(); toast(`Removed ${r.removed_clients} sample clients`); rerender(); }) }, 'Remove sample data')),
+          el('p', { class: 'tiny muted' }, 'A safety copy of the database is saved every day in the "backups" folder.'))),
+      el('div', {}, el('h3', { style: 'font-size:17px' }, 'Gmail (email alerts)'),
+        el('label', { class: 'switch mb' }, gOn, el('span', {}, 'Send email alerts through Gmail')), fld('Gmail address that sends the alerts', gAd), fld('Gmail app password', gPw, 'Create it in your Google account: Security > 2-Step Verification > App passwords. Not your normal password.'),
+        el('button', { class: 'btn sm', onclick: () => test('email') }, 'Save and send me a test email'),
+        el('h3', { style: 'font-size:17px;margin-top:22px' }, 'WhatsApp alerts'),
+        el('label', { class: 'switch mb' }, wOn, el('span', {}, 'Send WhatsApp alerts (WhatsApp Business Cloud API)')), fld('Phone number ID', wId, 'From Meta for Developers > WhatsApp > API setup.'), fld('Access token', wTk),
+        el('div', { class: 'frow' }, fld('Approved template name', wTp, 'Needed to message people first'), fld('Template language', wLg)),
+        el('div', { class: 'note small mb' }, 'WhatsApp only lets a business message someone first using an approved template with one text variable ({{1}}). Without a template, messages only arrive if that person messaged your number in the last 24 hours.'),
+        el('button', { class: 'btn sm', onclick: () => test('whatsapp') }, 'Save and send me a test WhatsApp'))),
+    el('div', { class: 'row mt', style: 'justify-content:flex-end' }, el('button', { class: 'btn primary', onclick: async () => { try { await saveAll(); } catch (e) { toast(e.message, true); } } }, 'Save company settings')));
+}
+
+
+// ------------------------------------------------------------------ client portal
+async function renderPortal() {
+  const d = await get('/api/portal');
+  const u = S.user;
+  const root = $('#app'); root.replaceChildren();
+  const dl = d.deadlines.length ? d.deadlines.map(x => { const r = rel(x.due_date); const done = x.status === 'done';
+    return el('div', { class: 'li' + (done ? ' done' : '') }, el('div', { class: 'grow' }, el('div', { class: 't' }, x.title), el('div', { class: 'meta' }, x.service ? el('span', {}, x.service) : null, el('span', {}, fmtLong(x.due_date)))),
+      done ? el('span', { class: 'badge green' }, 'Done') : el('div', { class: 'due ' + r.cls }, r.text)); }) : [el('div', { class: 'empty' }, 'Nothing shared with you right now.')];
+  const mt = d.meetings.length ? d.meetings.map(m => el('div', { class: 'li' }, el('div', { style: 'min-width:54px;text-align:center' }, el('div', { class: 't' }, fmtTime(m.start)), el('div', { class: 'tiny muted' }, m.duration_min + ' min')),
+    el('div', { class: 'grow' }, el('div', { class: 't' }, m.title), el('div', { class: 'meta' }, el('span', {}, fmtLong(m.start)), m.location ? el('span', {}, m.location) : null)))) : [el('div', { class: 'empty' }, 'No meetings scheduled.')];
+  const reqs = d.requests.length ? d.requests.map(r => el('div', { class: 'li' }, el('div', { class: 'grow' }, el('div', { class: 't' }, r.title.replace(/^Client request: /, '')), el('div', { class: 'tiny muted' }, 'Sent ' + new Date(r.created.replace(' ', 'T') + 'Z').toLocaleDateString('en-GB'))),
+    el('span', { class: 'badge ' + (r.status === 'done' ? 'green' : 'blue') }, r.status === 'done' ? 'Handled' : 'Received'))) : [el('div', { class: 'empty' }, 'No requests yet.')];
+  const title = el('input', { type: 'text', maxlength: 120, placeholder: 'What do you need?' }); const det = el('textarea', { placeholder: 'Details (optional)', rows: 3 });
+  const err = el('div', { class: 'err hidden' });
+  const send = el('button', { class: 'btn primary', onclick: async () => {
+    if (!title.value.trim()) { err.textContent = 'Please say what you need'; err.classList.remove('hidden'); return; }
+    send.disabled = true; err.classList.add('hidden');
+    try { await post('/api/portal/request', { title: title.value, details: det.value }); toast('Sent to TaskUs. We will be in touch.'); renderPortal(); } catch (e) { err.textContent = e.message; err.classList.remove('hidden'); send.disabled = false; }
+  } }, 'Send to TaskUs');
+  root.appendChild(el('div', { class: 'portal' },
+    el('div', { class: 'portal-head' }, el('img', { class: 'logo-img', src: '/img/logo-color-tagline.png', alt: 'TaskUs Corporate Services N.V.', style: 'width:190px' }),
+      el('div', { class: 'row' }, el('button', { class: 'btn sm', onclick: () => changePassword() }, 'Password'), el('button', { class: 'btn sm', onclick: logout }, 'Log out'))),
+    el('h1', { class: 'mb' }, d.client.name), el('p', { class: 'muted', style: 'margin-top:-8px' }, 'Welcome, ' + u.name.split(' ')[0] + '. Here is what TaskUs is handling for you.'),
+    el('div', { class: 'card flush mb' }, el('div', { class: 'card-head', style: 'padding:16px 18px 0' }, el('h3', {}, 'Your deadlines')), el('div', { class: 'list' }, dl)),
+    el('div', { class: 'card flush mb' }, el('div', { class: 'card-head', style: 'padding:16px 18px 0' }, el('h3', {}, 'Upcoming meetings')), el('div', { class: 'list' }, mt)),
+    el('div', { class: 'card mb' }, el('h3', {}, 'Send a request'), err, el('div', { class: 'field' }, title), el('div', { class: 'field' }, det), send),
+    el('div', { class: 'card flush mb' }, el('div', { class: 'card-head', style: 'padding:16px 18px 0' }, el('h3', {}, 'Your requests')), el('div', { class: 'list' }, reqs)),
+    d.contact ? el('div', { class: 'card' }, el('h3', {}, 'Your TaskUs contact'), el('div', { class: 't', style: 'font-weight:600;color:var(--ink)' }, d.contact.name),
+      el('div', { class: 'small' }, d.contact.email ? el('a', { href: 'mailto:' + d.contact.email }, d.contact.email) : null), d.contact.phone ? el('div', { class: 'small' }, d.contact.phone) : null) : null));
+}
+
+
+// ------------------------------------------------------------------ guided tour (for showing TaskUs Hub to clients)
+const TOUR = [
+  ['dashboard', 'home', 'Your day at a glance', 'Overdue work, what is due this week, upcoming meetings and team workload, all on one screen.'],
+  ['clients', 'users', 'Every client in one place', 'Contacts, services, account manager and a login for the client portal.'],
+  ['deadlines', 'check', 'Deadlines that repeat themselves', 'BTW, payroll and filings come back automatically when one is completed.'],
+  ['meetings', 'cal', 'Meetings with follow-ups', 'Agenda, notes and action points that turn into tasks with an owner.'],
+  ['social', 'share', 'Social media planner', 'Idea, draft, approved, posted. Captions in English and Dutch.'],
+  ['alerts', 'bell', 'Alerts that reach people', 'In the app, by email, WhatsApp and the phone calendar, plus a morning summary.'],
+];
+function startTour(i) {
+  i = i || 0; document.querySelectorAll('.tour').forEach(n => n.remove()); document.querySelectorAll('.spot').forEach(n => n.classList.remove('spot'));
+  if (i >= TOUR.length) { toast('That is the tour. Ask us for a demo any time.'); return; }
+  const [r, ic, t, s] = TOUR[i]; location.hash = '#/' + r;
+  setTimeout(() => document.querySelectorAll('.nav a[href="#/' + r + '"],.bottom a[href="#/' + r + '"]').forEach(n => n.classList.add('spot')), 300);
+  const box = el('div', { class: 'tour', role: 'dialog', 'aria-label': 'Guided tour' },
+    el('div', { class: 'th' }, el('span', {}, `Tour ${i + 1} of ${TOUR.length}`), el('button', { class: 'iconbtn', style: 'color:#fff', 'aria-label': 'Close tour', onclick: () => { box.remove(); document.querySelectorAll('.spot').forEach(n => n.classList.remove('spot')); } }, icon('x'))),
+    el('div', { class: 'tb' }, el('h3', {}, t), el('p', { class: 'small', style: 'margin:6px 0 0' }, s), el('div', { class: 'dots' }, TOUR.map((_, k) => el('i', { class: k === i ? 'on' : '' })))),
+    el('div', { class: 'tf' }, el('button', { class: 'btn sm', disabled: i === 0, onclick: () => startTour(i - 1) }, 'Back'), el('button', { class: 'btn sm primary', onclick: () => startTour(i + 1) }, i === TOUR.length - 1 ? 'Finish' : 'Next')));
+  document.body.appendChild(box);
+}
+function hideSplash() { const s = document.getElementById('splash'); if (s) { s.classList.add('out'); setTimeout(() => s.remove(), 700); } }
+
+// ------------------------------------------------------------------ start
+async function start() {
+  try {
+    const me = await get('/api/me');
+    S.user = me;
+    if (!me.must_change && me.role !== 'client') await loadMeta();
+    else if (me.role === 'client') { const t = await get('/api/portal'); S.today = t.today; S.meta = { timezone: 'America/Paramaribo' }; }
+    await route();
+  } catch (e) { renderLogin(); }
+  setTimeout(hideSplash, 900);
+}
+start();
+// refresh alerts count and the visible page every few minutes while the tab is open
+setInterval(() => { if (S.user && !S.user.must_change && S.user.role !== 'client' && !document.querySelector('.backdrop') && !document.hidden) refreshUnread(); }, 120000);
+})();

@@ -1,0 +1,24 @@
+# Render Blueprint for TaskUs Hub.
+# Plan omitted on purpose: Render's default for a new web service is 0.5c-512mb (the $7 "Starter" size).
+# The region cannot be changed after the service is created.
+services:
+  - type: web
+    name: taskus-hub
+    runtime: python
+    region: virginia
+    buildCommand: pip install -r requirements.txt
+    startCommand: python3 server.py
+    healthCheckPath: /healthz
+    disk:
+      name: taskus-data
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: HUB_DATA_DIR
+        value: /var/data
+      - key: HUB_SECURE_COOKIES
+        value: "1"
+      - key: HUB_NO_SAMPLE
+        value: "1"
+      - key: HUB_INITIAL_PASSWORD
+        sync: false
