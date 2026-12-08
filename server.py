@@ -22,6 +22,15 @@ DB_PATH = os.path.join(DATA_DIR, "taskus-hub.db")
 CONFIG_PATH = os.path.join(DATA_DIR, "config.json")
 # Hosting (Render): HUB_INITIAL_PASSWORD sets the temporary first password of the four directors, so no file with passwords is needed.
 INITIAL_PW = os.environ.get("HUB_INITIAL_PASSWORD", "")
+# Two-step verification is required for directors and staff unless HUB_REQUIRE_2FA is set to 0 (emergency switch).
+REQUIRE_2FA = os.environ.get("HUB_REQUIRE_2FA", "1").strip().lower() not in ("0", "false", "no", "off")
+# Web address used in password-reset emails, for example https://hub.taskuscs.com
+PUBLIC_URL = os.environ.get("HUB_PUBLIC_URL", "").strip().rstrip("/")
+RESET_MINUTES = 30
+try:
+    import segno  # optional: draws the QR code for authenticator apps
+except Exception:
+    segno = None
 
 SERVICES = ["Freelance Accounting", "BTW Submission", "HR Support", "Management Consulting",
             "Internal Audit", "Project Management", "Software (ITSOFTLAB360)"]
@@ -145,6 +154,8 @@ CREATE TABLE IF NOT EXISTS alert_log(
   status TEXT, error TEXT DEFAULT '', created TEXT);
 CREATE TABLE IF NOT EXISTS activity(id INTEGER PRIMARY KEY, user_id INTEGER, text TEXT, created TEXT);
 CREATE TABLE IF NOT EXISTS kv(k TEXT PRIMARY KEY, v TEXT);
+CREATE TABLE IF NOT EXISTS pw_resets(token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL, expires TEXT NOT NULL, used INTEGER DEFAULT 0, created TEXT);
+CREATE TABLE IF NOT EXISTS login_challenges(token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL, expires TEXT NOT NULL, attempts INTEGER DEFAULT 0);
 CREATE INDEX IF NOT EXISTS idx_items_due ON items(due_date, status);
 CREATE INDEX IF NOT EXISTS idx_items_client ON items(client_id);
 CREATE INDEX IF NOT EXISTS idx_notif_user ON notifications(user_id, read);
@@ -168,9 +179,18 @@ def one(c, sql, args=()):
     return dict(r) if r else None
 
 
+USER_COLUMNS_ADDED = [("totp_secret", "TEXT DEFAULT ''"), ("totp_pending", "TEXT DEFAULT ''"),
+                      ("totp_enabled", "INTEGER DEFAULT 0"), ("totp_last", "INTEGER DEFAULT 0"),
+                      ("backup_codes", "TEXT DEFAULT '[]'")]
+
+
 def init_db():
     c = db()
     c.executescript(SCHEMA)
+    have = {r["name"] for r in c.execute("PRAGMA table_info(users)").fetchall()}
+    for col, decl in USER_COLUMNS_ADDED:  # upgrade an existing database in place, keeping all data
+        if col not in have:
+            c.execute("ALTER TABLE users ADD COLUMN %s %s" % (col, decl))
     c.commit()
     c.close()
 
@@ -213,6 +233,59 @@ def temp_password():
 
 def tok_hash(t):
     return hashlib.sha256(t.encode()).hexdigest()
+
+
+# ----- two-step verification (TOTP, RFC 6238: 6 digits, 30 seconds, works with Google/Microsoft Authenticator)
+import base64, struct
+
+
+def totp_new_secret():
+    return base64.b32encode(secrets.token_bytes(20)).decode().rstrip("=")
+
+
+def totp_code(secret, counter):
+    key = base64.b32decode(secret + "=" * (-len(secret) % 8))
+    d = hmac.new(key, struct.pack(">Q", counter), hashlib.sha1).digest()
+    o = d[-1] & 0x0F
+    return "%06d" % ((struct.unpack(">I", d[o:o + 4])[0] & 0x7FFFFFFF) % 1000000)
+
+
+def totp_match(secret, code, last=0, now=None):
+    """Returns the matching time step (allowing one step of clock drift), or 0. A step already used is refused."""
+    code = re.sub(r"\s+", "", str(code or ""))
+    if not secret or not re.fullmatch(r"\d{6}", code):
+        return 0
+    step = int((now or time.time()) // 30)
+    for ct in (step, step - 1, step + 1):
+        if ct > (last or 0) and hmac.compare_digest(totp_code(secret, ct), code):
+            return ct
+    return 0
+
+
+BACKUP_ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789"
+
+
+def new_backup_codes():
+    plain = ["%s-%s" % ("".join(secrets.choice(BACKUP_ALPHABET) for _ in range(4)),
+                        "".join(secrets.choice(BACKUP_ALPHABET) for _ in range(4))) for _ in range(10)]
+    return plain, [tok_hash(x) for x in plain]
+
+
+def use_backup_code(c, u, code):
+    code = re.sub(r"[\s-]+", "", str(code or "").lower())
+    if len(code) != 8:
+        return False
+    h = tok_hash(code[:4] + "-" + code[4:])
+    codes = json.loads(u.get("backup_codes") or "[]")
+    if h not in codes:
+        return False
+    codes.remove(h)
+    c.execute("UPDATE users SET backup_codes=? WHERE id=?", (json.dumps(codes), u["id"]))
+    return True
+
+
+def needs_2fa_setup(u):
+    return bool(REQUIRE_2FA and u["role"] in ("director", "staff") and not u.get("totp_enabled"))
 
 
 _login_fails = {}
@@ -386,10 +459,11 @@ def _log_delivery(c, uid, channel, to, subject, body, status, error=""):
               (uid, channel, to, subject[:200], body[:3000], status, error[:300], utcnow_s()))
 
 
-def send_email(c, u, subject, body):
+def send_email(c, u, subject, body, log_body=None):
     g = CONFIG["gmail"]
+    shown = body if log_body is None else log_body  # what the alert record keeps (never a reset link)
     if not (g["enabled"] and g["address"] and g["app_password"]):
-        _log_delivery(c, u["id"], "email", u["email"], subject, body, "preview",
+        _log_delivery(c, u["id"], "email", u["email"], subject, shown, "preview",
                       "Gmail is not connected yet - message shown here instead of being sent")
         return "preview"
     try:
@@ -402,10 +476,10 @@ def send_email(c, u, subject, body):
         with smtplib.SMTP_SSL("smtp.gmail.com", 465, context=ctx, timeout=20) as s:
             s.login(g["address"], g["app_password"].replace(" ", ""))
             s.send_message(msg)
-        _log_delivery(c, u["id"], "email", u["email"], subject, body, "sent")
+        _log_delivery(c, u["id"], "email", u["email"], subject, shown, "sent")
         return "sent"
     except Exception as e:
-        _log_delivery(c, u["id"], "email", u["email"], subject, body, "failed", str(e))
+        _log_delivery(c, u["id"], "email", u["email"], subject, shown, "failed", str(e))
         return "failed"
 
 
@@ -701,8 +775,26 @@ def valid_client_id(c, cid):
 
 
 def public_user(u):
-    return {k: u[k] for k in ("id", "name", "email", "role", "title", "phone", "whatsapp", "must_change",
-                              "notify_email", "notify_whatsapp", "client_id")}
+    d = {k: u[k] for k in ("id", "name", "email", "role", "title", "phone", "whatsapp", "must_change",
+                           "notify_email", "notify_whatsapp", "client_id")}
+    d["totp_enabled"] = int(bool(u.get("totp_enabled")))
+    d["needs_2fa"] = int(needs_2fa_setup(u))
+    d["two_step_required"] = int(bool(REQUIRE_2FA and u["role"] in ("director", "staff")))
+    d["backup_codes_left"] = len(json.loads(u.get("backup_codes") or "[]")) if u.get("totp_enabled") else 0
+    return d
+
+
+def start_session(ctx, u):
+    token = secrets.token_urlsafe(32)
+    exp = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=14)).strftime("%Y-%m-%d %H:%M:%S")
+    ctx.c.execute("DELETE FROM sessions WHERE expires < ?", (utcnow_s(),))
+    ctx.c.execute("INSERT INTO sessions(token_hash,user_id,expires) VALUES(?,?,?)", (tok_hash(token), u["id"], exp))
+    ctx.handler.set_cookie = token
+    return {"user": public_user(u)}
+
+
+def utc_in(minutes):
+    return (dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=minutes)).strftime("%Y-%m-%d %H:%M:%S")
 
 
 # ----- auth
@@ -718,13 +810,172 @@ def r_login(ctx):
     if not u or not check_pw(pw, u["pw_hash"], u["pw_salt"]):
         login_fail(key)
         raise ApiError(401, "Email or password is not correct")
+    if u.get("totp_enabled"):
+        # Password is right; now ask for the code from the authenticator app (or a backup code).
+        ch = secrets.token_urlsafe(32)
+        ctx.c.execute("DELETE FROM login_challenges WHERE expires < ? OR user_id=?", (utcnow_s(), u["id"]))
+        ctx.c.execute("INSERT INTO login_challenges(token_hash,user_id,expires) VALUES(?,?,?)", (tok_hash(ch), u["id"], utc_in(5)))
+        return {"two_step": True, "challenge": ch}
     login_ok(key)
-    token = secrets.token_urlsafe(32)
-    exp = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=14)).strftime("%Y-%m-%d %H:%M:%S")
-    ctx.c.execute("DELETE FROM sessions WHERE expires < ?", (utcnow_s(),))
-    ctx.c.execute("INSERT INTO sessions(token_hash,user_id,expires) VALUES(?,?,?)", (tok_hash(token), u["id"], exp))
-    ctx.handler.set_cookie = token
-    return {"user": public_user(u)}
+    return start_session(ctx, u)
+
+
+@route("POST", r"/api/login/verify", roles=None)
+def r_login_verify(ctx):
+    ch = str(ctx.body.get("challenge", ""))
+    code = str(ctx.body.get("code", "")).strip()
+    row = one(ctx.c, "SELECT * FROM login_challenges WHERE token_hash=?", (tok_hash(ch),)) if ch else None
+    if not row or row["expires"] < utcnow_s():
+        raise ApiError(401, "Your login has timed out. Please log in again.")
+    u = one(ctx.c, "SELECT * FROM users WHERE id=? AND active=1", (row["user_id"],))
+    if not u or not u.get("totp_enabled"):
+        raise ApiError(401, "Your login has timed out. Please log in again.")
+    key = ctx.handler.client_address[0] + "|" + u["email"]
+    if login_blocked(key) or row["attempts"] >= 5:
+        ctx.c.execute("DELETE FROM login_challenges WHERE token_hash=?", (row["token_hash"],))
+        ctx.c.commit()
+        raise ApiError(429, "Too many attempts. Please wait 10 minutes and try again.")
+    step = totp_match(u["totp_secret"], code, u["totp_last"])
+    if step:
+        ctx.c.execute("UPDATE users SET totp_last=? WHERE id=?", (step, u["id"]))
+    elif not use_backup_code(ctx.c, u, code):
+        ctx.c.execute("UPDATE login_challenges SET attempts=attempts+1 WHERE token_hash=?", (row["token_hash"],))
+        ctx.c.commit()
+        login_fail(key)
+        raise ApiError(401, "That code is not correct. Check the newest code in your authenticator app.")
+    else:
+        log_act(ctx.c, u["id"], "Logged in with a backup code")
+    ctx.c.execute("DELETE FROM login_challenges WHERE token_hash=?", (row["token_hash"],))
+    login_ok(key)
+    return start_session(ctx, one(ctx.c, "SELECT * FROM users WHERE id=?", (u["id"],)))
+
+
+# ----- forgot password: emailed one-time link
+def _reset_base_url():
+    return PUBLIC_URL or lan_urls()[0]
+
+
+def _send_reset_email(uid, link):
+    c = db()
+    try:
+        u = one(c, "SELECT * FROM users WHERE id=?", (uid,))
+        body = ("Hello %s,\n\nSomeone (hopefully you) asked to reset your TaskUs Hub password.\n\n"
+                "Open this link within %d minutes to choose a new password:\n%s\n\n"
+                "The link works once. If you did not ask for this, ignore this email - your password stays the same.\n\nTaskUs Hub"
+                % (u["name"].split(" ")[0], RESET_MINUTES, link))
+        send_email(c, u, "Reset your TaskUs Hub password", body,
+                   log_body="Password reset link sent (the link itself is not stored here).")
+        c.commit()
+    except Exception as e:
+        print("Reset email error:", repr(e))
+    finally:
+        c.close()
+
+
+@route("POST", r"/api/password/forgot", roles=None)
+def r_pw_forgot(ctx):
+    email = EM(ctx.body, "email", True)
+    ip = ctx.handler.client_address[0]
+    for key in ("forgot|" + ip, "forgot|" + email):
+        if login_blocked(key):
+            raise ApiError(429, "Too many requests. Please wait 10 minutes and try again.")
+        login_fail(key)  # counts requests: at most 5 per 10 minutes
+    u = one(ctx.c, "SELECT * FROM users WHERE email=? AND active=1", (email,))
+    if u:
+        token = secrets.token_urlsafe(32)
+        ctx.c.execute("DELETE FROM pw_resets WHERE user_id=? OR expires < ?", (u["id"], utcnow_s()))
+        ctx.c.execute("INSERT INTO pw_resets(token_hash,user_id,expires,created) VALUES(?,?,?,?)",
+                      (tok_hash(token), u["id"], utc_in(RESET_MINUTES), utcnow_s()))
+        log_act(ctx.c, u["id"], "Asked for a password reset link")
+        ctx.c.commit()
+        link = "%s/#/reset/%s" % (_reset_base_url(), token)
+        threading.Thread(target=_send_reset_email, args=(u["id"], link), daemon=True).start()
+    # Same answer whether or not the email has a login, so nobody can test which emails exist.
+    return {"ok": True}
+
+
+@route("POST", r"/api/password/reset", roles=None)
+def r_pw_reset(ctx):
+    token = str(ctx.body.get("token", ""))
+    new = str(ctx.body.get("new", ""))
+    row = one(ctx.c, "SELECT * FROM pw_resets WHERE token_hash=?", (tok_hash(token),)) if token else None
+    if not row or row["used"] or row["expires"] < utcnow_s():
+        raise ApiError(400, "This reset link has expired or was already used. Please ask for a new one.")
+    u = one(ctx.c, "SELECT * FROM users WHERE id=? AND active=1", (row["user_id"],))
+    if not u:
+        raise ApiError(400, "This reset link has expired or was already used. Please ask for a new one.")
+    if len(new) < 10:
+        raise ApiError(400, "New password must be at least 10 characters")
+    h, s = hash_pw(new)
+    ctx.c.execute("UPDATE users SET pw_hash=?, pw_salt=?, must_change=0 WHERE id=?", (h, s, u["id"]))
+    ctx.c.execute("UPDATE pw_resets SET used=1 WHERE user_id=?", (u["id"],))
+    ctx.c.execute("DELETE FROM sessions WHERE user_id=?", (u["id"],))
+    ctx.c.execute("DELETE FROM login_challenges WHERE user_id=?", (u["id"],))
+    log_act(ctx.c, u["id"], "Reset password with an emailed link")
+    return {"ok": True, "email": u["email"]}
+
+
+# ----- two-step verification set-up
+ANY_ROLE = ("director", "staff", "client")
+
+
+@route("POST", r"/api/2fa/setup", roles=ANY_ROLE)
+def r_2fa_setup(ctx):
+    secret = totp_new_secret()
+    ctx.c.execute("UPDATE users SET totp_pending=? WHERE id=?", (secret, ctx.user["id"]))
+    label = urllib.parse.quote("TaskUs Hub:" + ctx.user["email"])
+    uri = "otpauth://totp/%s?secret=%s&issuer=%s&digits=6&period=30" % (label, secret, urllib.parse.quote("TaskUs Hub"))
+    qr = ""
+    if segno:
+        try:
+            qr = segno.make(uri, error="m").svg_data_uri(scale=5, border=2)
+        except Exception:
+            qr = ""
+    return {"secret": " ".join(secret[i:i + 4] for i in range(0, len(secret), 4)), "uri": uri, "qr": qr}
+
+
+@route("POST", r"/api/2fa/enable", roles=ANY_ROLE)
+def r_2fa_enable(ctx):
+    u = ctx.user
+    if u.get("totp_enabled") and not check_pw(str(ctx.body.get("password", "")), u["pw_hash"], u["pw_salt"]):
+        raise ApiError(400, "Your password is not correct")
+    if not u.get("totp_pending"):
+        raise ApiError(400, "Please start the set-up again")
+    step = totp_match(u["totp_pending"], ctx.body.get("code", ""))
+    if not step:
+        raise ApiError(400, "That code is not correct. Type the 6-digit code your authenticator app shows now.")
+    plain, hashed = new_backup_codes()
+    ctx.c.execute("""UPDATE users SET totp_secret=?, totp_pending='', totp_enabled=1, totp_last=?, backup_codes=? WHERE id=?""",
+                  (u["totp_pending"], step, json.dumps(hashed), u["id"]))
+    keep = tok_hash(ctx.handler.get_cookie() or "")
+    ctx.c.execute("DELETE FROM sessions WHERE user_id=? AND token_hash!=?", (u["id"], keep))
+    log_act(ctx.c, u["id"], "Turned on two-step verification")
+    return {"ok": True, "backup_codes": plain}
+
+
+@route("POST", r"/api/2fa/backup-codes", roles=ANY_ROLE)
+def r_2fa_codes(ctx):
+    u = ctx.user
+    if not u.get("totp_enabled"):
+        raise ApiError(400, "Two-step verification is not on")
+    if not check_pw(str(ctx.body.get("password", "")), u["pw_hash"], u["pw_salt"]):
+        raise ApiError(400, "Your password is not correct")
+    plain, hashed = new_backup_codes()
+    ctx.c.execute("UPDATE users SET backup_codes=? WHERE id=?", (json.dumps(hashed), u["id"]))
+    log_act(ctx.c, u["id"], "Made new backup codes")
+    return {"backup_codes": plain}
+
+
+@route("POST", r"/api/2fa/disable", roles=ANY_ROLE)
+def r_2fa_disable(ctx):
+    u = ctx.user
+    if REQUIRE_2FA and u["role"] in ("director", "staff"):
+        raise ApiError(400, "Two-step verification is required for the TaskUs team. Use 'Move to a new phone' instead.")
+    if not check_pw(str(ctx.body.get("password", "")), u["pw_hash"], u["pw_salt"]):
+        raise ApiError(400, "Your password is not correct")
+    ctx.c.execute("UPDATE users SET totp_secret='', totp_pending='', totp_enabled=0, totp_last=0, backup_codes='[]' WHERE id=?", (u["id"],))
+    log_act(ctx.c, u["id"], "Turned off two-step verification")
+    return {"ok": True}
 
 
 @route("POST", r"/api/logout", roles=None)
@@ -1294,7 +1545,7 @@ def r_activity(ctx):
 @route("GET", r"/api/users")
 def r_users(ctx):
     need_director(ctx)
-    return rows(ctx.c, """SELECT u.id,u.name,u.email,u.role,u.title,u.phone,u.whatsapp,u.active,u.client_id,
+    return rows(ctx.c, """SELECT u.id,u.name,u.email,u.role,u.title,u.phone,u.whatsapp,u.active,u.client_id,u.totp_enabled,
                           c.name client_name FROM users u LEFT JOIN clients c ON c.id=u.client_id
                           ORDER BY (u.role='client'), u.name""")
 
@@ -1348,6 +1599,19 @@ def r_user_reset(ctx, id):
     ctx.c.execute("DELETE FROM sessions WHERE user_id=?", (id,))
     log_act(ctx.c, ctx.user["id"], "Reset password for " + u["email"])
     return {"email": u["email"], "temp_password": pw}
+
+
+@route("POST", r"/api/users/(?P<id>\d+)/reset-2fa")
+def r_user_reset_2fa(ctx, id):
+    need_director(ctx)
+    u = one(ctx.c, "SELECT * FROM users WHERE id=?", (id,))
+    if not u:
+        raise ApiError(404, "User not found")
+    ctx.c.execute("UPDATE users SET totp_secret='', totp_pending='', totp_enabled=0, totp_last=0, backup_codes='[]' WHERE id=?", (id,))
+    ctx.c.execute("DELETE FROM sessions WHERE user_id=?", (id,))
+    ctx.c.execute("DELETE FROM login_challenges WHERE user_id=?", (id,))
+    log_act(ctx.c, ctx.user["id"], "Switched off two-step verification for " + u["email"])
+    return {"ok": True}
 
 
 # ----- settings
@@ -1725,6 +1989,8 @@ class Handler(BaseHTTPRequestHandler):
                             raise ApiError(403, "You do not have access to this")
                         if user["must_change"] and path not in ("/api/password", "/api/me", "/api/logout"):
                             raise ApiError(403, "Please set a new password first")
+                        if needs_2fa_setup(user) and path not in ("/api/me", "/api/logout", "/api/password", "/api/2fa/setup", "/api/2fa/enable"):
+                            raise ApiError(403, "Please set up two-step verification first")
                     ctx = Ctx(c, user, body, query, self)
                     result = fn(ctx, **{k: int(v) for k, v in mt.groupdict().items()})
                     c.commit()

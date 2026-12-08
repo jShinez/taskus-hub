@@ -51,7 +51,9 @@ The region is set to Virginia (US East). It cannot be changed after the service 
 - Deploy failed: Render, service, **Logs**. Send me the last 20 lines.
 - "Request not allowed" or you are logged out at once: the address must start with `https://`.
 - Login page loads but nothing saves: check the service has the disk (Render, service, **Disks**).
-- Forgot a password: another director opens **Team & logins** and resets it there. If all four directors are locked out, ask me.
+- Forgot a password: press **Forgot password?** on the login page (needs Gmail from Step 5). Or another director resets it in **Team & logins**. If nobody can log in, it can be reset from the Render **Shell** on the service.
+- Lost the phone with the authenticator app: log in with a backup code, or ask another director to press **Reset two-step** in **Team & logins**.
+- All directors locked out of two-step: in Render, **Environment**, add `HUB_REQUIRE_2FA` with value `0`, save, log in and fix it, then delete that setting again.
 
 ## What was changed from version 2
 Port from Render, secure cookies, first password from a setting instead of a file, a `/healthz` health check, `render.yaml`, `requirements.txt` (only the time-zone data) and `.gitignore`. The design and features are the same as version 2.

@@ -47,7 +47,8 @@ class Client:
 
 def main():
     tmp = tempfile.mkdtemp()
-    env = dict(os.environ, HUB_DATA_DIR=tmp, HUB_PORT=str(PORT), HUB_HOST="127.0.0.1")
+    # The main checks run with two-step switched off; security_checks() below runs a second copy with it required.
+    env = dict(os.environ, HUB_DATA_DIR=tmp, HUB_PORT=str(PORT), HUB_HOST="127.0.0.1", HUB_REQUIRE_2FA="0")
     srv = subprocess.Popen([sys.executable, os.path.join(ROOT, "server.py")], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     try:
         for _ in range(50):
@@ -213,8 +214,134 @@ def main():
         except Exception:
             srv.kill()
         shutil.rmtree(tmp, ignore_errors=True)
+    security_checks()
     print("\n%d passed, %d failed" % (PASS, FAIL))
     sys.exit(1 if FAIL else 0)
+
+
+# ---------------------------------------------------------------- forgot password + two-step verification
+import base64, hashlib, hmac, sqlite3, struct
+
+
+def totp(secret, step):
+    key = base64.b32decode(secret.replace(" ", "") + "=" * (-len(secret.replace(" ", "")) % 8))
+    d = hmac.new(key, struct.pack(">Q", step), hashlib.sha1).digest()
+    o = d[-1] & 15
+    return "%06d" % ((struct.unpack(">I", d[o:o + 4])[0] & 0x7FFFFFFF) % 1000000)
+
+
+def security_checks():
+    global BASE
+    sys.path.insert(0, ROOT)
+    import server as S
+    check("authenticator codes match the RFC 6238 test value",
+          S.totp_code(base64.b32encode(b"12345678901234567890").decode(), 1) == "287082")
+    port = PORT + 1
+    old_base, BASE = BASE, "http://127.0.0.1:%d" % port
+    tmp = tempfile.mkdtemp()
+    first = "First-password-2026"
+    env = dict(os.environ, HUB_DATA_DIR=tmp, HUB_PORT=str(port), HUB_HOST="127.0.0.1", HUB_NO_SAMPLE="1",
+               HUB_INITIAL_PASSWORD=first, HUB_PUBLIC_URL="https://hub.example.test")
+    env.pop("HUB_REQUIRE_2FA", None)
+    srv = subprocess.Popen([sys.executable, os.path.join(ROOT, "server.py")], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    dbp = os.path.join(tmp, "taskus-hub.db")
+    try:
+        for _ in range(50):
+            try:
+                urllib.request.urlopen(BASE + "/healthz", timeout=1); break
+            except Exception:
+                time.sleep(.2)
+        print("\nTwo-step verification")
+        a = Client()
+        s, r = a.call("POST", "/api/login", {"email": "shine@taskuscs.com", "password": first}); check("first login", s == 200 and r["user"]["must_change"] == 1)
+        s, r = a.call("POST", "/api/password", {"old": first, "new": "Shine-own-pass-2026"}); check("own password set", s == 200)
+        s, r = a.call("GET", "/api/me"); check("team login must set up two-step", s == 200 and r["needs_2fa"] == 1 and r["two_step_required"] == 1)
+        s, r = a.call("GET", "/api/clients"); check("app blocked until two-step is set up", s == 403 and "two-step" in r["error"])
+        s, r = a.call("POST", "/api/2fa/disable", {"password": "Shine-own-pass-2026"}); check("team cannot switch two-step off", s in (400, 403))
+        s, setup = a.call("POST", "/api/2fa/setup"); check("set-up gives key and authenticator link", s == 200 and setup["uri"].startswith("otpauth://totp/") and len(setup["secret"].replace(" ", "")) == 32)
+        if S.segno:
+            check("set-up gives a QR code picture", setup["qr"].startswith("data:image/svg+xml"))
+        s, r = a.call("POST", "/api/2fa/enable", {"code": "000000"}); check("wrong set-up code refused", s == 400)
+        step = int(time.time() // 30)
+        s, r = a.call("POST", "/api/2fa/enable", {"code": totp(setup["secret"], step)}); check("two-step turned on", s == 200 and len(r["backup_codes"]) == 10)
+        backup = r["backup_codes"]
+        s, r = a.call("GET", "/api/clients"); check("app works after set-up", s == 200)
+        s, r = a.call("GET", "/api/me"); check("status shows on with 10 backup codes", r["totp_enabled"] == 1 and r["backup_codes_left"] == 10 and r["needs_2fa"] == 0)
+        s, r = a.call("POST", "/api/logout")
+        b = Client()
+        s, r = b.call("POST", "/api/login", {"email": "shine@taskuscs.com", "password": "Shine-own-pass-2026"}); check("password alone asks for a code", s == 200 and r.get("two_step") and "user" not in r)
+        ch = r["challenge"]
+        s, r = b.call("GET", "/api/me"); check("no session before the code", s == 401)
+        s, r = b.call("POST", "/api/login/verify", {"challenge": ch, "code": totp(setup["secret"], step)}); check("a code already used is refused", s == 401)
+        s, r = b.call("POST", "/api/login/verify", {"challenge": "made-up", "code": totp(setup["secret"], step + 1)}); check("made-up challenge refused", s == 401)
+        s, r = b.call("POST", "/api/login/verify", {"challenge": ch, "code": totp(setup["secret"], step + 1)}); check("right code logs in", s == 200 and r["user"]["email"] == "shine@taskuscs.com")
+        s, r = b.call("GET", "/api/clients"); check("session works after code", s == 200)
+        s, r = b.call("POST", "/api/login/verify", {"challenge": ch, "code": totp(setup["secret"], step + 1)}); check("challenge works only once", s == 401)
+        c2 = Client()
+        s, r = c2.call("POST", "/api/login", {"email": "shine@taskuscs.com", "password": "Shine-own-pass-2026"})
+        s, r = c2.call("POST", "/api/login/verify", {"challenge": r["challenge"], "code": backup[0].upper().replace("-", " ")}); check("backup code logs in", s == 200)
+        c3 = Client()
+        s, r = c3.call("POST", "/api/login", {"email": "shine@taskuscs.com", "password": "Shine-own-pass-2026"})
+        s, r = c3.call("POST", "/api/login/verify", {"challenge": r["challenge"], "code": backup[0]}); check("backup code works only once", s == 401)
+        s, r = b.call("GET", "/api/me"); check("backup codes left goes down", r["backup_codes_left"] == 9)
+        s, r = b.call("POST", "/api/2fa/backup-codes", {"password": "wrong"}); check("new backup codes need password", s == 400)
+        s, r = b.call("POST", "/api/2fa/backup-codes", {"password": "Shine-own-pass-2026"}); check("new backup codes made", s == 200 and len(r["backup_codes"]) == 10 and r["backup_codes"][1] not in backup)
+        s, r = b.call("POST", "/api/2fa/setup"); s2, r2 = b.call("POST", "/api/2fa/enable", {"code": totp(r["secret"], int(time.time() // 30))}); check("moving phone needs password", s2 == 400)
+
+        # Ben: lock-out after wrong codes, then a director resets his two-step
+        k = Client()
+        k.call("POST", "/api/login", {"email": "ben@taskuscs.com", "password": first}); k.call("POST", "/api/password", {"old": first, "new": "Ben-own-pass-2026"})
+        s, bs = k.call("POST", "/api/2fa/setup"); k.call("POST", "/api/2fa/enable", {"code": totp(bs["secret"], int(time.time() // 30))})
+        k2 = Client()
+        s, r = k2.call("POST", "/api/login", {"email": "ben@taskuscs.com", "password": "Ben-own-pass-2026"}); bch = r["challenge"]
+        for i in range(6):
+            s, r = k2.call("POST", "/api/login/verify", {"challenge": bch, "code": "11111%d" % i})
+        check("too many wrong codes are blocked", s == 429, str(s))
+        s, users = b.call("GET", "/api/users"); ben = [u for u in users if u["email"] == "ben@taskuscs.com"][0]
+        check("team list shows two-step status", ben["totp_enabled"] == 1)
+        s, r = b.call("POST", "/api/users/%d/reset-2fa" % ben["id"]); check("director resets someone's two-step", s == 200)
+        s, r = k.call("GET", "/api/me"); check("that person is logged out", s == 401)
+        con = sqlite3.connect(dbp); row = con.execute("SELECT totp_enabled, totp_secret, backup_codes FROM users WHERE email='ben@taskuscs.com'").fetchone(); con.close()
+        check("their codes are cleared", row == (0, "", "[]"), str(row))
+
+        print("\nForgot password")
+        f = Client()
+        s, r = f.call("POST", "/api/password/forgot", {"email": "nobody@taskuscs.com"}); check("unknown email gets the same answer", s == 200 and r == {"ok": True})
+        s, r = f.call("POST", "/api/password/forgot", {"email": "Jerome@TaskUsCS.com"}); check("reset link asked", s == 200 and r == {"ok": True})
+        time.sleep(1)
+        con = sqlite3.connect(dbp)
+        n = con.execute("SELECT COUNT(*) FROM pw_resets p JOIN users u ON u.id=p.user_id WHERE u.email='jerome@taskuscs.com'").fetchone()[0]
+        logged = con.execute("SELECT body FROM alert_log WHERE subject LIKE 'Reset your%'").fetchall()
+        con.close()
+        check("one reset link stored, only as a hash", n == 1)
+        check("reset email recorded without the link", len(logged) == 1 and "/#/reset/" not in logged[0][0], str(logged))
+        for i in range(5):
+            s, r = Client().call("POST", "/api/password/forgot", {"email": "kim@taskuscs.com"})
+        check("reset requests are limited", s == 429, str(s))
+        token = "test-reset-token-1234567890abcdef"
+        con = sqlite3.connect(dbp)
+        jid = con.execute("SELECT id FROM users WHERE email='jerome@taskuscs.com'").fetchone()[0]
+        con.execute("INSERT INTO pw_resets(token_hash,user_id,expires) VALUES(?,?,?)", (hashlib.sha256(token.encode()).hexdigest(), jid, "2999-01-01 00:00:00"))
+        con.execute("INSERT INTO pw_resets(token_hash,user_id,expires) VALUES(?,?,?)", (hashlib.sha256(b"expired-token-1234567890abcdef").hexdigest(), jid, "2000-01-01 00:00:00"))
+        con.commit(); con.close()
+        j = Client()
+        j.call("POST", "/api/login", {"email": "jerome@taskuscs.com", "password": first})
+        s, r = f.call("POST", "/api/password/reset", {"token": "expired-token-1234567890abcdef", "new": "Jerome-new-pass-2026"}); check("expired link refused", s == 400)
+        s, r = f.call("POST", "/api/password/reset", {"token": token, "new": "short"}); check("short new password refused", s == 400)
+        s, r = f.call("POST", "/api/password/reset", {"token": token, "new": "Jerome-new-pass-2026"}); check("password reset with link", s == 200)
+        s, r = f.call("POST", "/api/password/reset", {"token": token, "new": "Jerome-other-pass-2026"}); check("link works only once", s == 400)
+        s, r = j.call("GET", "/api/me"); check("old sessions ended by reset", s == 401)
+        s, r = Client().call("POST", "/api/login", {"email": "jerome@taskuscs.com", "password": first}); check("old password stops working", s == 401)
+        s, r = Client().call("POST", "/api/login", {"email": "jerome@taskuscs.com", "password": "Jerome-new-pass-2026"}); check("new password works, no forced change", s == 200 and r["user"]["must_change"] == 0)
+        s, r = f.call("POST", "/api/password/reset", {"token": "", "new": "Jerome-new-pass-2026"}); check("empty link refused", s == 400)
+    finally:
+        srv.terminate()
+        try:
+            srv.wait(5)
+        except Exception:
+            srv.kill()
+        shutil.rmtree(tmp, ignore_errors=True)
+        BASE = old_base
 
 
 if __name__ == "__main__":

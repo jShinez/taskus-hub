@@ -1,2 +1,4 @@
 # TaskUs Hub itself needs nothing beyond Python. tzdata only makes sure the Suriname time zone is always available.
 tzdata
+# segno draws the QR code for setting up two-step verification (without it the app shows a key to type in instead).
+segno

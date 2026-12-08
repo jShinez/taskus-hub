@@ -393,3 +393,10 @@ input:focus,select:focus,textarea:focus{outline:2px solid rgba(27,138,143,.45);b
   .stat{padding:12px 14px} .stat .chip-i{width:32px;height:32px;margin-bottom:8px} .stat .n{font-size:30px} .stat .l{font-size:12.5px;margin-top:4px}
   .tl .when{min-width:78px;font-size:12px}
 }
+/* forgot password + two-step verification */
+.linkbtn{background:none;border:0;padding:4px;color:var(--teal);font:inherit;font-size:14px;cursor:pointer;text-decoration:underline;text-underline-offset:3px}
+.linkbtn:hover{color:var(--ink)}
+.ok-note{background:var(--green-bg,#E6F4EC);color:var(--green,#1F8A5F);padding:9px 12px;border-radius:9px;font-size:14px;margin-bottom:10px}
+.steps{margin:0 0 12px;padding-left:20px;font-size:14px}.steps li{margin-bottom:10px}
+.qr{margin:10px 0 4px}.qr img{display:block;width:190px;height:190px;background:#fff;border-radius:8px;border:1px solid #e3e8ea}
+.codes{display:grid;grid-template-columns:repeat(2,1fr);gap:8px}.codes .codebox{text-align:center;padding:8px}

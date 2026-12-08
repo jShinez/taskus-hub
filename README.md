@@ -35,6 +35,10 @@ Until connected, alerts show as "Preview" in Alerts > Emails & WhatsApp. Nothing
 
 ## Safety
 - Passwords are stored scrambled; 10+ characters required; 5 wrong tries locks that login for 10 minutes.
+- **Forgot password?** on the login page emails a one-time reset link (valid 30 minutes). Needs Gmail set up in Settings.
+- **Two-step verification**: a 6-digit code from Google or Microsoft Authenticator after the password. Required for
+  directors and staff, optional for clients. Everyone gets 10 one-time backup codes. A director can reset someone's
+  two-step from Team & logins. Emergency switch: set HUB_REQUIRE_2FA=0.
 - A copy of the database is saved daily in data/backups (last 14 kept).
 - **Before real client data or hosting online**: put it behind HTTPS (a hosting provider or
   Caddy/Cloudflare), set "secure_cookies": true in data/config.json. On home Wi-Fi it is plain HTTP.

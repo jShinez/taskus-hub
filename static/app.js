@@ -368,25 +368,36 @@ function requestDemo() {
     },
   });
 }
-function renderLogin() {
-  const root = $('#app'); root.replaceChildren();
+function renderLogin(notice) {
+  if (typeof notice !== 'string') notice = '';
   const err = el('div', { class: 'err hidden' });
   const email = el('input', { type: 'email', id: 'em', autocomplete: 'username', placeholder: 'you@taskuscs.com' });
   const pw = el('input', { type: 'password', id: 'pw', autocomplete: 'current-password' });
   const btn = el('button', { class: 'btn primary', type: 'submit', style: 'width:100%;padding:12px' }, 'Log in');
   const form = el('form', { class: 'login', onsubmit: async e => {
     e.preventDefault(); btn.disabled = true; err.classList.add('hidden');
-    try { const r = await post('/api/login', { email: email.value, password: pw.value }); S.user = r.user; await start(); }
+    try {
+      const r = await post('/api/login', { email: email.value, password: pw.value });
+      if (r.two_step) { renderCodeStep(r.challenge); return; }
+      S.user = r.user; await start();
+    }
     catch (ex) { err.textContent = ex.message; err.classList.remove('hidden'); }
     btn.disabled = false;
   } },
     el('img', { class: 'logo-img mini', src: '/img/logo-color-tagline.png', alt: 'TaskUs Corporate Services N.V.' }),
     el('h3', {}, 'Welcome back'), el('p', { class: 'lead' }, 'Log in to your TaskUs workspace.'), err,
     el('div', { class: 'field' }, el('label', { class: 'lb', for: 'em' }, 'Email'), email),
-    el('div', { class: 'field' }, el('label', { class: 'lb', for: 'pw' }, 'Password'), pw), btn,
+    el('div', { class: 'field' }, el('label', { class: 'lb', for: 'pw' }, 'Password'), pw),
+    notice ? el('div', { class: 'ok-note' }, notice) : null, btn,
+    el('div', { style: 'text-align:center;margin-top:12px' }, el('button', { type: 'button', class: 'linkbtn', onclick: () => renderForgot(email.value) }, 'Forgot password?')),
     el('div', { class: 'demo-cta' }, el('div', { class: 'small muted', style: 'margin-bottom:8px' }, 'Want to see it working for your business?'),
       el('button', { type: 'button', class: 'btn', onclick: requestDemo }, icon('mail', 's'), 'Request a demo')),
     el('p', { class: 'tiny muted', style: 'text-align:center;margin:16px 0 0' }, 'TaskUs Corporate Services N.V. - Paramaribo, Suriname'));
+  loginShell(form);
+  email.focus();
+}
+function loginShell(form) {
+  const root = $('#app'); root.replaceChildren();
   const feat = (ic, t, s) => el('div', {}, el('span', { class: 'fi' }, icon(ic)), el('span', {}, el('b', {}, t), s));
   const hero = el('section', { class: 'l-hero' },
     el('img', { class: 'logo-img', src: '/img/logo-white-tagline.png', alt: 'TaskUs Corporate Services N.V. - On the record. On time.' }),
@@ -399,7 +410,57 @@ function renderLogin() {
         feat('share', 'Social planner', 'Plan and approve posts in English and Dutch.'))),
     el('div', { class: 'l-foot' }, 'Built by TaskUs for TaskUs - Paramaribo, Suriname'));
   root.appendChild(el('div', { class: 'login-wrap' }, hero, el('div', { class: 'l-form' }, form)));
-  email.focus();
+}
+// small login-page form: logo, title, text, error box, fields, main button, links underneath
+function loginCard(title, lead, fields, btnLabel, onSubmit, links) {
+  const err = el('div', { class: 'err hidden' });
+  const btn = el('button', { class: 'btn primary', type: 'submit', style: 'width:100%;padding:12px' }, btnLabel);
+  const form = el('form', { class: 'login', novalidate: true, onsubmit: async e => {
+    e.preventDefault(); btn.disabled = true; err.classList.add('hidden');
+    try { await onSubmit(); } catch (ex) { err.textContent = ex.message; err.classList.remove('hidden'); }
+    btn.disabled = false;
+  } },
+    el('img', { class: 'logo-img mini', src: '/img/logo-color-tagline.png', alt: 'TaskUs Corporate Services N.V.' }),
+    el('h3', {}, title), el('p', { class: 'lead' }, lead), err, fields, btn,
+    el('div', { style: 'text-align:center;margin-top:12px' }, links));
+  loginShell(form);
+  const first = form.querySelector('input'); if (first) first.focus();
+  return form;
+}
+function renderCodeStep(challenge) {
+  const code = el('input', { type: 'text', id: 'code', inputmode: 'numeric', autocomplete: 'one-time-code', maxlength: 12, placeholder: '123456', style: 'font-size:22px;letter-spacing:.3em;text-align:center' });
+  loginCard('Two-step verification', 'Open your authenticator app and type the 6-digit code for TaskUs Hub.',
+    [el('div', { class: 'field' }, el('label', { class: 'lb', for: 'code' }, 'Code'), code),
+      el('p', { class: 'small muted', style: 'margin-top:-4px' }, 'Lost your phone? Type one of your backup codes instead (like abcd-2345).')],
+    'Verify', async () => {
+      const r = await post('/api/login/verify', { challenge, code: code.value });
+      S.user = r.user; await start();
+    }, el('button', { type: 'button', class: 'linkbtn', onclick: () => renderLogin() }, 'Back to login'));
+}
+function renderForgot(prefill) {
+  const email = el('input', { type: 'email', id: 'fem', autocomplete: 'username', placeholder: 'you@taskuscs.com' }); email.value = prefill || '';
+  const form = loginCard('Reset your password', 'Type your login email. We will email you a link to choose a new password.',
+    el('div', { class: 'field' }, el('label', { class: 'lb', for: 'fem' }, 'Email'), email),
+    'Email me a reset link', async () => {
+      if (!email.value.trim()) throw new Error('Please type your email');
+      await post('/api/password/forgot', { email: email.value });
+      form.replaceChildren(el('img', { class: 'logo-img mini', src: '/img/logo-color-tagline.png', alt: 'TaskUs Corporate Services N.V.' }),
+        el('h3', {}, 'Check your email'),
+        el('p', { class: 'lead' }, 'If ' + email.value.trim() + ' has a TaskUs Hub login, a reset link is on its way. It works once, for 30 minutes.'),
+        el('p', { class: 'small muted' }, 'No email after a few minutes? Check your spam folder, or ask a director to reset your password from Team & logins.'),
+        el('button', { type: 'button', class: 'btn', style: 'width:100%', onclick: () => renderLogin() }, 'Back to login'));
+    }, el('button', { type: 'button', class: 'linkbtn', onclick: () => renderLogin() }, 'Back to login'));
+}
+function renderReset(token) {
+  const a = el('input', { type: 'password', id: 'np1', autocomplete: 'new-password' }); const b = el('input', { type: 'password', id: 'np2', autocomplete: 'new-password' });
+  loginCard('Choose a new password', 'At least 10 characters. Use something you do not use anywhere else.',
+    [el('div', { class: 'field' }, el('label', { class: 'lb', for: 'np1' }, 'New password'), a), el('div', { class: 'field' }, el('label', { class: 'lb', for: 'np2' }, 'Repeat new password'), b)],
+    'Save new password', async () => {
+      if (a.value !== b.value) throw new Error('The two new passwords are not the same');
+      await post('/api/password/reset', { token, new: a.value });
+      history.replaceState(null, '', location.pathname);
+      renderLogin('Password changed. Log in with your new password.');
+    }, el('button', { type: 'button', class: 'linkbtn', onclick: () => { history.replaceState(null, '', location.pathname); renderLogin(); } }, 'Back to login'));
 }
 function forcePasswordChange() {
   formModal({
@@ -416,8 +477,11 @@ function forcePasswordChange() {
 // ------------------------------------------------------------------ router
 const VIEWS = {};
 async function route() {
+  const rm = location.hash.match(/^#\/reset\/([A-Za-z0-9_\-]{20,})$/);
+  if (rm) { renderReset(rm[1]); return; }
   if (!S.user) return;
   if (S.user.must_change) { $('#app').replaceChildren(el('div', { class: 'login-wrap' })); forcePasswordChange(); return; }
+  if (S.user.needs_2fa) { $('#app').replaceChildren(el('div', { class: 'login-wrap' })); twoStepSetup({ forced: true }); return; }
   if (S.user.role === 'client') return renderPortal();
   const parts = (location.hash.replace(/^#\/?/, '') || 'dashboard').split('/');
   const name = VIEWS[parts[0]] ? parts[0] : 'dashboard';
@@ -791,9 +855,11 @@ VIEWS.team = async () => {
   const row = u => el('tr', {}, el('td', {}, el('div', { class: 't', style: 'font-weight:500;color:var(--ink)' }, u.name), el('div', { class: 'tiny muted' }, u.title || (u.client_name ? 'Client: ' + u.client_name : ''))),
     el('td', { class: 'small' }, u.email), el('td', {}, el('span', { class: 'badge ' + (u.role === 'director' ? 'navy' : u.role === 'client' ? 'gold' : '') }, cap(u.role))),
     el('td', {}, el('span', { class: 'badge ' + (u.active ? 'green' : '') }, u.active ? 'Active' : 'Switched off')),
+    el('td', {}, el('span', { class: 'badge ' + (u.totp_enabled ? 'green' : (u.role === 'client' ? '' : 'amber')) }, u.totp_enabled ? 'On' : (u.role === 'client' ? 'Off' : 'Not set up'))),
     el('td', {}, el('div', { class: 'row gap-s wrap' }, el('button', { class: 'btn sm', onclick: () => userForm(u) }, 'Edit'),
+      u.totp_enabled ? el('button', { class: 'btn sm', onclick: () => confirmBox('Reset two-step verification?', `Use this when ${u.name} has lost their phone. Their authenticator code and backup codes stop working, they are logged out, and ${u.role === 'client' ? 'they can turn it on again in their portal' : 'they set it up again at their next login'}.`, 'Reset two-step', async () => { await post(`/api/users/${u.id}/reset-2fa`); toast('Two-step verification reset for ' + u.name); rerender(); }) }, 'Reset two-step') : null,
       el('button', { class: 'btn sm', onclick: () => confirmBox('Reset password?', `A new temporary password will be created for ${u.name}. Their old password stops working immediately.`, 'Reset password', async () => { const r = await post(`/api/users/${u.id}/reset-password`); secretBox('Password reset', 'Give these to ' + u.name + '.', r.email, r.temp_password); }) }, 'Reset password'))));
-  const tbl = list => el('div', { class: 'card flush scroll-x' }, el('table', { class: 't' }, el('thead', {}, el('tr', {}, ['Name', 'Login email', 'Role', 'Status', ''].map(h => el('th', {}, h)))), el('tbody', {}, list.map(row))));
+  const tbl = list => el('div', { class: 'card flush scroll-x' }, el('table', { class: 't' }, el('thead', {}, el('tr', {}, ['Name', 'Login email', 'Role', 'Status', 'Two-step', ''].map(h => el('th', {}, h)))), el('tbody', {}, list.map(row))));
   return el('div', {}, head('Team & logins', 'Directors see and manage everything. Staff work on clients, deadlines and meetings. Clients only see their own portal.', el('button', { class: 'btn gold', onclick: () => userForm(null) }, icon('plus', 's'), 'Add team member')),
     el('h3', { class: 'mb' }, 'TaskUs team'), tbl(users.filter(u => u.role !== 'client')),
     el('h3', { class: 'mb mt' }, 'Client logins'), users.some(u => u.role === 'client') ? tbl(users.filter(u => u.role === 'client')) : el('div', { class: 'card empty' }, 'No client logins yet. Create one from a client\'s page.'));
@@ -840,10 +906,81 @@ VIEWS.settings = async () => {
         el('div', { class: 'row wrap mt-s' }, el('button', { class: 'btn sm', onclick: () => copy(calUrl) }, 'Copy link'), el('a', { class: 'btn sm', href: calUrl.replace(/^https?:/, 'webcal:') }, 'Open in calendar app'),
           el('button', { class: 'btn sm danger', onclick: () => confirmBox('Make a new calendar link?', 'The old link stops working. You will need to subscribe again on your phone.', 'Make new link', async () => { await post('/api/me/calendar-token'); rerender(); }) }, 'New link')),
         el('p', { class: 'tiny muted' }, 'iPhone: Settings > Calendar > Accounts > Add Account > Other > Add Subscribed Calendar, then paste the link. Your phone must be able to reach this address (same Wi-Fi for now). Keep the link private - anyone with it can see your calendar.')),
-      el('div', { class: 'card' }, el('h3', {}, 'Password'), el('button', { class: 'btn', onclick: () => changePassword() }, 'Change my password')))));
+      securityCard())));
   if (S.user.role === 'director') wrap.appendChild(await companySettings());
   return wrap;
 };
+// ------------------------------------------------------------------ two-step verification
+function securityCard() {
+  const u = S.user;
+  const status = u.totp_enabled
+    ? el('p', { class: 'small', style: 'margin-top:0' }, el('span', { class: 'badge green' }, 'Two-step is on'), ' ', u.backup_codes_left + ' backup code' + (u.backup_codes_left === 1 ? '' : 's') + ' left')
+    : el('p', { class: 'small', style: 'margin-top:0' }, el('span', { class: 'badge amber' }, 'Two-step is off'), ' Add a code from your phone to every login.');
+  return el('div', { class: 'card' }, el('h3', {}, 'Password and login security'), status,
+    el('div', { class: 'row wrap gap-s' },
+      el('button', { class: 'btn', onclick: () => changePassword() }, 'Change my password'),
+      u.totp_enabled ? [
+        el('button', { class: 'btn', onclick: () => twoStepSetup({ replace: true }) }, 'Move to a new phone'),
+        el('button', { class: 'btn', onclick: () => newBackupCodes() }, 'New backup codes'),
+        u.two_step_required ? null : el('button', { class: 'btn danger', onclick: () => turnOffTwoStep() }, 'Turn off two-step')]
+        : el('button', { class: 'btn primary', onclick: () => twoStepSetup({}) }, 'Turn on two-step verification')),
+    u.two_step_required ? el('p', { class: 'tiny muted' }, 'Two-step verification is required for the TaskUs team.') : null);
+}
+function securityModal() {
+  const card = securityCard();
+  const m = modal('Password & security', el('div', {}, card), { noFocus: true });
+  card.addEventListener('click', e => { if (e.target.closest('button')) m.close(); }, true);
+  return m;
+}
+async function afterSecurityChange() {
+  S.user = Object.assign(S.user, await get('/api/me'));
+  if (S.user.role === 'client') renderPortal(); else await start();
+}
+async function twoStepSetup(o) {
+  let setup;
+  try { setup = await post('/api/2fa/setup'); } catch (e) { toast(e.message, true); return; }
+  const steps = el('ol', { class: 'steps' },
+    el('li', {}, 'Install ', el('b', {}, 'Google Authenticator'), ' or ', el('b', {}, 'Microsoft Authenticator'), ' on your phone (free in the App Store or Google Play).'),
+    el('li', {}, setup.qr ? 'In the app tap + and scan this QR code.' : 'In the app tap + and choose "Enter a setup key".',
+      setup.qr ? el('div', { class: 'qr' }, el('img', { src: setup.qr, alt: 'QR code for your authenticator app', width: 190, height: 190 })) : null,
+      el('div', { class: 'small muted mt-s' }, 'On this phone already? ', el('a', { href: setup.uri }, 'Open in authenticator app'), '. Or type this key by hand (account: ' + S.user.email + '):'),
+      el('div', { class: 'codebox small' }, setup.secret)),
+    el('li', {}, 'Type the 6-digit code the app now shows for TaskUs Hub.'));
+  formModal({
+    title: o.forced ? 'Set up two-step verification' : (o.replace ? 'Move two-step to a new phone' : 'Turn on two-step verification'),
+    locked: !!o.forced, submitLabel: 'Turn on', wide: false,
+    top: () => el('div', {}, o.forced ? el('div', { class: 'note mb' }, 'For your security, every TaskUs team login now needs a code from your phone as well as your password. This takes about 2 minutes.') : null,
+      o.replace ? el('div', { class: 'note mb' }, 'Your old phone stops working for TaskUs Hub as soon as you finish.') : null, steps),
+    fields: [{ name: 'code', label: '6-digit code', type: 'text', required: true, max: 8, placeholder: '123456' },
+      ...(S.user.totp_enabled ? [{ name: 'password', label: 'Your password', type: 'password', required: true }] : [])],
+    extra: () => o.forced ? el('div', { style: 'text-align:right' }, el('button', { type: 'button', class: 'linkbtn', onclick: logout }, 'Log out')) : el('span'),
+    onSubmit: async (v, m) => {
+      const r = await post('/api/2fa/enable', { code: v.code, password: v.password || '' });
+      m.close(); showBackupCodes(r.backup_codes, true); return false;
+    },
+  });
+}
+function showBackupCodes(codes, fresh) {
+  const text = 'TaskUs Hub backup codes for ' + S.user.email + '\nEach code works once. Keep them somewhere safe.\n\n' + codes.join('\n') + '\n';
+  const m = modal('Save your backup codes', el('div', {},
+    el('p', { style: 'margin-top:0' }, fresh ? 'Two-step verification is on. ' : '', 'If you lose your phone, each of these codes lets you log in once. Save them now: they are shown only this time.'),
+    el('div', { class: 'codes' }, codes.map(c => el('div', { class: 'codebox small' }, c))),
+    el('div', { class: 'row wrap mt', style: 'justify-content:flex-end' },
+      el('button', { class: 'btn', onclick: () => copy(text) }, 'Copy'),
+      el('button', { class: 'btn', onclick: () => { const a = el('a', { href: URL.createObjectURL(new Blob([text], { type: 'text/plain' })), download: 'taskus-hub-backup-codes.txt' }); document.body.appendChild(a); a.click(); a.remove(); } }, 'Download'),
+      el('button', { class: 'btn primary', onclick: async () => { m.close(); await afterSecurityChange(); } }, 'I have saved them'))), { locked: true, noFocus: true });
+}
+function newBackupCodes() {
+  formModal({ title: 'New backup codes', submitLabel: 'Make new codes',
+    fields: [{ name: 'password', label: 'Your password', type: 'password', required: true }],
+    extra: () => el('p', { class: 'small muted' }, 'Your old backup codes stop working.'),
+    onSubmit: async (v, m) => { const r = await post('/api/2fa/backup-codes', { password: v.password }); m.close(); showBackupCodes(r.backup_codes, false); return false; } });
+}
+function turnOffTwoStep() {
+  formModal({ title: 'Turn off two-step verification', submitLabel: 'Turn off',
+    fields: [{ name: 'password', label: 'Your password', type: 'password', required: true }],
+    onSubmit: async (v, m) => { await post('/api/2fa/disable', { password: v.password }); m.close(); toast('Two-step verification is off'); await afterSecurityChange(); return false; } });
+}
 function changePassword() {
   formModal({ title: 'Change password', submitLabel: 'Change password',
     fields: [{ name: 'old', label: 'Current password', type: 'password', required: true }, { name: 'new', label: 'New password (at least 10 characters)', type: 'password', required: true }, { name: 'again', label: 'Repeat new password', type: 'password', required: true }],
@@ -901,7 +1038,7 @@ async function renderPortal() {
   } }, 'Send to TaskUs');
   root.appendChild(el('div', { class: 'portal' },
     el('div', { class: 'portal-head' }, el('img', { class: 'logo-img', src: '/img/logo-color-tagline.png', alt: 'TaskUs Corporate Services N.V.', style: 'width:190px' }),
-      el('div', { class: 'row' }, el('button', { class: 'btn sm', onclick: () => changePassword() }, 'Password'), el('button', { class: 'btn sm', onclick: logout }, 'Log out'))),
+      el('div', { class: 'row' }, el('button', { class: 'btn sm', onclick: () => securityModal() }, 'Security'), el('button', { class: 'btn sm', onclick: logout }, 'Log out'))),
     el('h1', { class: 'mb' }, d.client.name), el('p', { class: 'muted', style: 'margin-top:-8px' }, 'Welcome, ' + u.name.split(' ')[0] + '. Here is what TaskUs is handling for you.'),
     el('div', { class: 'card flush mb' }, el('div', { class: 'card-head', style: 'padding:16px 18px 0' }, el('h3', {}, 'Your deadlines')), el('div', { class: 'list' }, dl)),
     el('div', { class: 'card flush mb' }, el('div', { class: 'card-head', style: 'padding:16px 18px 0' }, el('h3', {}, 'Upcoming meetings')), el('div', { class: 'list' }, mt)),
@@ -936,10 +1073,11 @@ function hideSplash() { const s = document.getElementById('splash'); if (s) { s.
 
 // ------------------------------------------------------------------ start
 async function start() {
+  if (/^#\/reset\//.test(location.hash)) { await route(); setTimeout(hideSplash, 600); return; }
   try {
     const me = await get('/api/me');
     S.user = me;
-    if (!me.must_change && me.role !== 'client') await loadMeta();
+    if (!me.must_change && !me.needs_2fa && me.role !== 'client') await loadMeta();
     else if (me.role === 'client') { const t = await get('/api/portal'); S.today = t.today; S.meta = { timezone: 'America/Paramaribo' }; }
     await route();
   } catch (e) { renderLogin(); }
@@ -947,5 +1085,5 @@ async function start() {
 }
 start();
 // refresh alerts count and the visible page every few minutes while the tab is open
-setInterval(() => { if (S.user && !S.user.must_change && S.user.role !== 'client' && !document.querySelector('.backdrop') && !document.hidden) refreshUnread(); }, 120000);
+setInterval(() => { if (S.user && !S.user.must_change && !S.user.needs_2fa && S.user.role !== 'client' && !document.querySelector('.backdrop') && !document.hidden) refreshUnread(); }, 120000);
 })();
