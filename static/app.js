@@ -34,7 +34,7 @@ const ICONS = {
   gear: 'M12 15a3 3 0 100-6 3 3 0 000 6zM19.4 15a1.7 1.7 0 00.3 1.8l.1.1a2 2 0 11-2.8 2.8l-.1-.1a1.7 1.7 0 00-1.8-.3 1.7 1.7 0 00-1 1.5V21a2 2 0 11-4 0v-.1a1.7 1.7 0 00-1.1-1.5 1.7 1.7 0 00-1.8.3l-.1.1a2 2 0 11-2.8-2.8l.1-.1a1.7 1.7 0 00.3-1.8 1.7 1.7 0 00-1.5-1H3a2 2 0 110-4h.1a1.7 1.7 0 001.5-1.1 1.7 1.7 0 00-.3-1.8l-.1-.1a2 2 0 112.8-2.8l.1.1a1.7 1.7 0 001.8.3H9a1.7 1.7 0 001-1.5V3a2 2 0 114 0v.1a1.7 1.7 0 001 1.5 1.7 1.7 0 001.8-.3l.1-.1a2 2 0 112.8 2.8l-.1.1a1.7 1.7 0 00-.3 1.8V9a1.7 1.7 0 001.5 1H21a2 2 0 110 4h-.1a1.7 1.7 0 00-1.5 1z',
   plus: 'M12 5v14M5 12h14', x: 'M18 6L6 18M6 6l12 12', repeat: 'M17 1l4 4-4 4M3 11V9a4 4 0 014-4h14M7 23l-4-4 4-4M21 13v2a4 4 0 01-4 4H3',
   out: 'M9 21H5a2 2 0 01-2-2V5a2 2 0 012-2h4M16 17l5-5-5-5M21 12H9', tick: 'M20 6L9 17l-5-5',
-  spark: 'M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8zM19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8z', clock: 'M12 22a10 10 0 100-20 10 10 0 000 20zM12 6v6l4 2', alert: 'M12 9v4M12 17h.01M10.3 3.9L1.8 18a2 2 0 001.7 3h17a2 2 0 001.7-3L13.7 3.9a2 2 0 00-3.4 0z', shield: 'M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10zM9 12l2 2 4-4', bolt: 'M13 2L3 14h9l-1 8 10-12h-9z', play: 'M5 3l14 9-14 9z', mail: 'M4 4h16a2 2 0 012 2v12a2 2 0 01-2 2H4a2 2 0 01-2-2V6a2 2 0 012-2zM22 6l-10 7L2 6', chart: 'M3 3v18h18M7 14l4-4 3 3 5-6', left: 'M15 18l-6-6 6-6', right: 'M9 18l6-6-6-6', team: 'M17 21v-2a4 4 0 00-4-4H5a4 4 0 00-4 4v2M9 11a4 4 0 100-8 4 4 0 000 8zM23 21v-2a4 4 0 00-3-3.9M16 3.1a4 4 0 010 7.8',
+  spark: 'M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8zM19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8z', clock: 'M12 22a10 10 0 100-20 10 10 0 000 20zM12 6v6l4 2', alert: 'M12 9v4M12 17h.01M10.3 3.9L1.8 18a2 2 0 001.7 3h17a2 2 0 001.7-3L13.7 3.9a2 2 0 00-3.4 0z', shield: 'M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10zM9 12l2 2 4-4', search: 'M11 19a8 8 0 100-16 8 8 0 000 16zM21 21l-4.3-4.3', file: 'M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8zM14 2v6h6', download: 'M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4M7 10l5 5 5-5M12 15V3', trash: 'M3 6h18M8 6V4a2 2 0 012-2h4a2 2 0 012 2v2M19 6l-1 14a2 2 0 01-2 2H8a2 2 0 01-2-2L5 6', upload: 'M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4M17 8l-5-5-5 5M12 3v12', print: 'M6 9V2h12v7M6 18H4a2 2 0 01-2-2v-5a2 2 0 012-2h16a2 2 0 012 2v5a2 2 0 01-2 2h-2M6 14h12v8H6z', bolt: 'M13 2L3 14h9l-1 8 10-12h-9z', play: 'M5 3l14 9-14 9z', mail: 'M4 4h16a2 2 0 012 2v12a2 2 0 01-2 2H4a2 2 0 01-2-2V6a2 2 0 012-2zM22 6l-10 7L2 6', chart: 'M3 3v18h18M7 14l4-4 3 3 5-6', left: 'M15 18l-6-6 6-6', right: 'M9 18l6-6-6-6', team: 'M17 21v-2a4 4 0 00-4-4H5a4 4 0 00-4 4v2M9 11a4 4 0 100-8 4 4 0 000 8zM23 21v-2a4 4 0 00-3-3.9M16 3.1a4 4 0 010 7.8',
 };
 function icon(n, cls) {
   const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -227,7 +227,7 @@ function itemForm(it, after) {
     { name: 'kind', label: 'Type', type: 'select', options: [{ value: 'deadline', label: 'Deadline' }, { value: 'task', label: 'Task' }], half: true },
     { name: 'due_date', label: 'Due date', type: 'date', required: true, half: true },
     { name: 'client_id', label: 'Client', type: 'select', options: clientOpts(), half: true },
-    { name: 'owner_id', label: 'Owner', type: 'select', options: userOpts('- Unassigned -'), half: true },
+    { name: 'owner_id', label: 'Owner', type: 'select', options: userOpts('- Automatic (account manager) -'), half: true },
     { name: 'service', label: 'Service line', type: 'select', options: svcOpts(), half: true },
     { name: 'priority', label: 'Priority', type: 'select', options: [{ value: 'low', label: 'Low' }, { value: 'normal', label: 'Normal' }, { value: 'high', label: 'High' }], half: true },
     { name: 'recurrence', label: 'Repeat', type: 'select', options: REC, half: true },
@@ -248,6 +248,7 @@ function itemForm(it, after) {
       });
       return el('div', { class: 'field' }, el('label', { class: 'lb' }, 'Quick start'), sel);
     } : null,
+    extra: isNew ? null : () => filesPanel('item', it.id, { shareable: !!it.client_id }),
     onSubmit: async v => {
       const body = Object.assign({}, v, { owner_id: v.owner_id || null, client_id: v.client_id || null });
       if (isNew) { await post('/api/items', body); toast('Added'); }
@@ -278,7 +279,7 @@ function itemRow(it, o) {
   o = o || {};
   const done = it.status === 'done';
   const r = rel(it.due_date);
-  return el('div', { class: 'li click' + (done ? ' done' : ''), onclick: ev => { if (!ev.target.closest('.check')) itemForm(it, o.after); } },
+  return el('div', { class: 'li click' + (done ? ' done' : ''), onclick: ev => { if (!ev.target.closest('.check, .later')) itemForm(it, o.after); } },
     el('button', { class: 'check' + (done ? ' on' : ''), title: done ? 'Reopen' : 'Mark as done', 'aria-label': done ? 'Reopen' : 'Mark as done',
       onclick: () => done ? reopenItem(it, o.after) : completeItem(it, o.after) }, done ? icon('tick', 's') : null),
     el('div', { class: 'grow' },
@@ -322,8 +323,8 @@ function monthNav(state, rerender) {
 }
 
 // ------------------------------------------------------------------ shell
-const NAV = [['dashboard', 'Dashboard', 'home'], ['clients', 'Clients', 'users'], ['deadlines', 'Deadlines & tasks', 'check'], ['meetings', 'Meetings', 'cal'], ['social', 'Social media', 'share'], ['alerts', 'Alerts', 'bell']];
-const BOTTOM = [['dashboard', 'Home', 'home'], ['clients', 'Clients', 'users'], ['deadlines', 'Deadlines', 'check'], ['meetings', 'Meetings', 'cal'], ['social', 'Social', 'share']];
+const NAV = [['today', 'Today', 'bolt'], ['clients', 'Clients', 'users'], ['deadlines', 'Deadlines & tasks', 'check'], ['meetings', 'Meetings', 'cal'], ['social', 'Social media', 'share'], ['reports', 'Reports', 'chart'], ['dashboard', 'Overview', 'home'], ['alerts', 'Alerts', 'bell']];
+const BOTTOM = [['today', 'Today', 'bolt'], ['clients', 'Clients', 'users'], ['deadlines', 'Deadlines', 'check'], ['meetings', 'Meetings', 'cal'], ['social', 'Social', 'share']];
 
 function shell(content, route) {
   const root = $('#app'); root.replaceChildren();
@@ -334,6 +335,7 @@ function shell(content, route) {
     el('div', { class: 'brand' }, el('img', { class: 'logo-img', src: '/img/logo-white.png', alt: 'TaskUs Corporate Services N.V.' }), el('div', { class: 'tag' }, 'Workflow hub')),
     el('nav', { class: 'nav' }, NAV.map(n => navLink(n[0], n[1], n[2]))),
     el('div', { class: 'spacer' }),
+    el('button', { class: 'tour-btn', onclick: () => openPalette() }, icon('search', 's'), 'Search or add  /'),
     el('button', { class: 'tour-btn', onclick: () => startTour() }, icon('spark', 's'), 'Take the tour'),
     el('nav', { class: 'nav' },
       u.role === 'director' ? el('a', { href: '#/team', class: route === 'team' ? 'on' : '' }, icon('team'), el('span', {}, 'Team & logins')) : null,
@@ -342,12 +344,14 @@ function shell(content, route) {
       el('button', { class: 'iconbtn', style: 'color:#C9D2E0', title: 'Log out', 'aria-label': 'Log out', onclick: logout }, icon('out'))));
   const top = el('header', { class: 'topbar' }, el('img', { class: 'logo-img', src: '/img/logo-white.png', alt: 'TaskUs' }),
     el('div', { class: 'row gap-s' },
+      el('button', { class: 'iconbtn', 'aria-label': 'Search or add', onclick: () => openPalette() }, icon('search')),
       el('a', { href: '#/alerts', class: 'iconbtn', 'aria-label': 'Alerts' }, icon('bell'), unread ? el('span', { class: 'dot' }, unread) : null),
       el('a', { href: '#/settings', class: 'iconbtn', 'aria-label': 'Settings' }, icon('gear')),
       u.role === 'director' ? el('a', { href: '#/team', class: 'iconbtn', 'aria-label': 'Team' }, icon('team')) : null,
       el('button', { class: 'iconbtn', onclick: logout, 'aria-label': 'Log out' }, icon('out'))));
   const bottom = el('nav', { class: 'bottom' }, BOTTOM.map(n => navLink(n[0], n[1], n[2], true)));
   root.appendChild(el('div', { class: 'shell' }, side, el('div', {}, top, el('main', { class: 'main' }, content)), bottom));
+  root.appendChild(el('button', { class: 'fab no-print', 'aria-label': 'Quick add', title: 'Quick add (/)', onclick: () => openPalette(true) }, icon('plus')));
 }
 async function logout() { try { await post('/api/logout'); } catch (e) { /* ignore */ } S.user = null; location.hash = ''; renderLogin(); }
 async function refreshUnread() { try { const m = await get('/api/me'); S.unread = m.unread; } catch (e) { /* ignore */ } }
@@ -483,8 +487,8 @@ async function route() {
   if (S.user.must_change) { $('#app').replaceChildren(el('div', { class: 'login-wrap' })); forcePasswordChange(); return; }
   if (S.user.needs_2fa) { $('#app').replaceChildren(el('div', { class: 'login-wrap' })); twoStepSetup({ forced: true }); return; }
   if (S.user.role === 'client') return renderPortal();
-  const parts = (location.hash.replace(/^#\/?/, '') || 'dashboard').split('/');
-  const name = VIEWS[parts[0]] ? parts[0] : 'dashboard';
+  const parts = (location.hash.replace(/^#\/?/, '') || 'today').split('/');
+  const name = VIEWS[parts[0]] ? parts[0] : 'today';
   S.view = name;
   await refreshUnread();
   const holder = el('div', {}, el('div', { class: 'empty' }, 'Loading...'));
@@ -578,7 +582,7 @@ function clientForm(c, after) {
     ],
     onSubmit: async v => {
       const body = Object.assign({}, v, { owner_id: v.owner_id || null });
-      if (isNew) { const r = await post('/api/clients', body); await loadMeta(); toast('Client added'); if (after) after(r.id); }
+      if (isNew) { const r = await post('/api/clients', body); await loadMeta(); toast('Client added'); if (after) after(r.id); if ((v.services || []).length) setTimeout(() => standardDeadlinesModal(r.id, rerender), 500); }
       else { await put('/api/clients/' + c.id, body); await loadMeta(); toast('Saved'); if (after) after(c.id); }
     },
   });
@@ -634,10 +638,12 @@ async function clientDetail(id) {
           el('dt', {}, 'Services'), el('dd', {}, c.services.length ? c.services.map(s => el('span', { class: 'chip' }, s)) : '-'),
           el('dt', {}, 'Notes'), el('dd', { style: 'white-space:pre-wrap' }, c.notes || '-'))),
         el('div', { class: 'card flush' }, el('div', { class: 'card-head', style: 'padding:16px 18px 0' }, el('h3', {}, 'Contacts'), el('button', { class: 'btn sm', onclick: () => contactForm(id, null, after) }, icon('plus', 's'), 'Add')), contacts),
+        el('div', {}, filesPanel('client', id, { shareable: true, title: 'Files and images' })),
         portal),
       el('div', { class: 'grid', style: 'align-content:start' },
         el('div', { class: 'card flush' }, el('div', { class: 'card-head', style: 'padding:16px 18px 0' }, el('h3', {}, 'Deadlines & tasks'),
-          el('button', { class: 'btn sm gold', onclick: () => itemForm({ client_id: id, owner_id: c.owner_id || S.user.id }, after) }, icon('plus', 's'), 'Add')),
+          el('div', { class: 'row gap-s' }, c.services.length ? el('button', { class: 'btn sm', onclick: () => standardDeadlinesModal(id, after) }, icon('repeat', 's'), 'Standard deadlines') : null,
+          el('button', { class: 'btn sm gold', onclick: () => itemForm({ client_id: id, owner_id: c.owner_id || S.user.id }, after) }, icon('plus', 's'), 'Add'))),
           open.length ? el('div', { class: 'list' }, open.map(i => itemRow(i, { hideClient: true, after }))) : el('div', { class: 'empty' }, 'Nothing open for this client.'),
           done.length ? el('div', {}, el('div', { class: 'sect' }, 'Recently done'), el('div', { class: 'list' }, done.map(i => itemRow(i, { hideClient: true, after })))) : null),
         el('div', { class: 'card flush' }, el('div', { class: 'card-head', style: 'padding:16px 18px 0' }, el('h3', {}, 'Meetings'),
@@ -726,7 +732,7 @@ function meetingForm(m, after) {
       { name: 'agenda', label: 'Agenda', type: 'textarea', rows: 3 }, { name: 'notes', label: 'Notes and decisions', type: 'textarea', rows: 5 },
       { name: 'shared', type: 'checkbox', label: 'Show this meeting to the client in their portal' },
     ],
-    extra: isNew ? null : () => followupPanel(m, after),
+    extra: isNew ? null : () => el('div', {}, followupPanel(m, after), filesPanel('meeting', m.id, { shareable: !!m.client_id })),
     onSubmit: async v => {
       const body = Object.assign({}, v, { owner_id: v.owner_id || null, client_id: v.client_id || null, attendee_ids: v.attendee_ids.map(Number), duration_min: parseInt(v.duration_min, 10) || 60 });
       if (isNew) { await post('/api/meetings', body); toast('Meeting scheduled'); } else { await put('/api/meetings/' + m.id, body); toast('Saved'); }
@@ -862,7 +868,8 @@ VIEWS.team = async () => {
   const tbl = list => el('div', { class: 'card flush scroll-x' }, el('table', { class: 't' }, el('thead', {}, el('tr', {}, ['Name', 'Login email', 'Role', 'Status', 'Two-step', ''].map(h => el('th', {}, h)))), el('tbody', {}, list.map(row))));
   return el('div', {}, head('Team & logins', 'Directors see and manage everything. Staff work on clients, deadlines and meetings. Clients only see their own portal.', el('button', { class: 'btn gold', onclick: () => userForm(null) }, icon('plus', 's'), 'Add team member')),
     el('h3', { class: 'mb' }, 'TaskUs team'), tbl(users.filter(u => u.role !== 'client')),
-    el('h3', { class: 'mb mt' }, 'Client logins'), users.some(u => u.role === 'client') ? tbl(users.filter(u => u.role === 'client')) : el('div', { class: 'card empty' }, 'No client logins yet. Create one from a client\'s page.'));
+    el('h3', { class: 'mb mt' }, 'Client logins'), users.some(u => u.role === 'client') ? tbl(users.filter(u => u.role === 'client')) : el('div', { class: 'card empty' }, 'No client logins yet. Create one from a client\'s page.'),
+    el('h3', { class: 'mb mt' }, 'Recent logins'), await loginLogCard());
 };
 function userForm(u) {
   const isNew = !u;
@@ -906,7 +913,7 @@ VIEWS.settings = async () => {
         el('div', { class: 'row wrap mt-s' }, el('button', { class: 'btn sm', onclick: () => copy(calUrl) }, 'Copy link'), el('a', { class: 'btn sm', href: calUrl.replace(/^https?:/, 'webcal:') }, 'Open in calendar app'),
           el('button', { class: 'btn sm danger', onclick: () => confirmBox('Make a new calendar link?', 'The old link stops working. You will need to subscribe again on your phone.', 'Make new link', async () => { await post('/api/me/calendar-token'); rerender(); }) }, 'New link')),
         el('p', { class: 'tiny muted' }, 'iPhone: Settings > Calendar > Accounts > Add Account > Other > Add Subscribed Calendar, then paste the link. Your phone must be able to reach this address (same Wi-Fi for now). Keep the link private - anyone with it can see your calendar.')),
-      securityCard())));
+      securityCard(), S.user.role === 'director' ? backupCard() : null)));
   if (S.user.role === 'director') wrap.appendChild(await companySettings());
   return wrap;
 };
@@ -923,7 +930,8 @@ function securityCard() {
         el('button', { class: 'btn', onclick: () => twoStepSetup({ replace: true }) }, 'Move to a new phone'),
         el('button', { class: 'btn', onclick: () => newBackupCodes() }, 'New backup codes'),
         u.two_step_required ? null : el('button', { class: 'btn danger', onclick: () => turnOffTwoStep() }, 'Turn off two-step')]
-        : el('button', { class: 'btn primary', onclick: () => twoStepSetup({}) }, 'Turn on two-step verification')),
+        : el('button', { class: 'btn primary', onclick: () => twoStepSetup({}) }, 'Turn on two-step verification'),
+      el('button', { class: 'btn', onclick: () => confirmBox('Sign out other devices?', 'Every other phone and computer logged in as you is signed out. This one stays.', 'Sign them out', async () => { const r = await post('/api/sessions/revoke-others'); toast(r.signed_out ? 'Signed out ' + r.signed_out + ' other device' + (r.signed_out === 1 ? '' : 's') : 'No other devices were logged in'); }) }, 'Sign out other devices')),
     u.two_step_required ? el('p', { class: 'tiny muted' }, 'Two-step verification is required for the TaskUs team.') : null);
 }
 function securityModal() {
@@ -1043,6 +1051,7 @@ async function renderPortal() {
     el('div', { class: 'card flush mb' }, el('div', { class: 'card-head', style: 'padding:16px 18px 0' }, el('h3', {}, 'Your deadlines')), el('div', { class: 'list' }, dl)),
     el('div', { class: 'card flush mb' }, el('div', { class: 'card-head', style: 'padding:16px 18px 0' }, el('h3', {}, 'Upcoming meetings')), el('div', { class: 'list' }, mt)),
     el('div', { class: 'card mb' }, el('h3', {}, 'Send a request'), err, el('div', { class: 'field' }, title), el('div', { class: 'field' }, det), send),
+    portalFilesCard(d.files || []),
     el('div', { class: 'card flush mb' }, el('div', { class: 'card-head', style: 'padding:16px 18px 0' }, el('h3', {}, 'Your requests')), el('div', { class: 'list' }, reqs)),
     d.contact ? el('div', { class: 'card' }, el('h3', {}, 'Your TaskUs contact'), el('div', { class: 't', style: 'font-weight:600;color:var(--ink)' }, d.contact.name),
       el('div', { class: 'small' }, d.contact.email ? el('a', { href: 'mailto:' + d.contact.email }, d.contact.email) : null), d.contact.phone ? el('div', { class: 'small' }, d.contact.phone) : null) : null));
@@ -1070,6 +1079,283 @@ function startTour(i) {
   document.body.appendChild(box);
 }
 function hideSplash() { const s = document.getElementById('splash'); if (s) { s.classList.add('out'); setTimeout(() => s.remove(), 700); } }
+
+
+// ------------------------------------------------------------------ small helpers for the new screens
+function toastAction(msg, label, fn) {
+  const t = el('div', { class: 'toast' }, msg, ' ', el('button', { class: 'linkbtn on-dark', onclick: async () => { t.remove(); try { await fn(); } catch (e) { toast(e.message, true); } } }, label));
+  $('#toasts').appendChild(t); setTimeout(() => t.remove(), 9000);
+}
+function popover(anchor, content) {
+  document.querySelectorAll('.pop').forEach(n => n.remove());
+  const r = anchor.getBoundingClientRect();
+  const pop = el('div', { class: 'pop' }, content);
+  document.body.appendChild(pop);
+  const w = pop.offsetWidth; pop.style.left = Math.max(8, Math.min(window.innerWidth - w - 8, r.right - w)) + 'px';
+  const below = r.bottom + 6 + pop.offsetHeight < window.innerHeight; pop.style.top = (below ? r.bottom + 6 : Math.max(8, r.top - pop.offsetHeight - 6)) + 'px';
+  const off = e => { if (!pop.contains(e.target)) { pop.remove(); document.removeEventListener('mousedown', off, true); } };
+  setTimeout(() => document.addEventListener('mousedown', off, true), 0);
+  return pop;
+}
+function csvCell(v) { let t = v === null || v === undefined ? '' : String(v); if (/^[=+\-@\t\r]/.test(t)) t = "'" + t; return '"' + t.replace(/"/g, '""') + '"'; }
+function downloadCsv(name, header, rows) {
+  const text = '﻿' + [header, ...rows].map(r => r.map(csvCell).join(',')).join('\r\n');
+  const a = el('a', { href: URL.createObjectURL(new Blob([text], { type: 'text/csv;charset=utf-8' })), download: name }); document.body.appendChild(a); a.click(); a.remove();
+}
+const fmtSize = n => n < 1024 ? n + ' B' : n < 1048576 ? Math.round(n / 1024) + ' KB' : (n / 1048576).toFixed(1) + ' MB';
+
+// ------------------------------------------------------------------ files and images
+const FILE_ACCEPT = 'image/*,.png,.jpg,.jpeg,.gif,.webp,.heic,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv';
+const MAX_FILE = 10 * 1048576;
+async function uploadFile(url, file) {
+  if (file.size > MAX_FILE) throw new Error(file.name + ' is bigger than 10 MB');
+  const r = await fetch(url + (url.includes('?') ? '&' : '?') + 'name=' + encodeURIComponent(file.name), { method: 'POST', credentials: 'same-origin', headers: { 'X-Hub': '1', 'Content-Type': 'application/octet-stream' }, body: file });
+  let d = null; try { d = await r.json(); } catch (e) { /* ignore */ }
+  if (!r.ok) throw new Error((d && d.error) || 'Upload failed');
+  return d;
+}
+function fileThumb(f) {
+  const img = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'].includes(f.mime);
+  return img ? el('img', { class: 'fthumb', src: '/api/files/' + f.id + '/view', alt: '', loading: 'lazy', width: 44, height: 44 }) : el('div', { class: 'fthumb ico' }, icon('file'), el('span', {}, (f.name.split('.').pop() || '').slice(0, 4).toUpperCase()));
+}
+function fileLine(f, extra) {
+  const isImg = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'].includes(f.mime);
+  return el('div', { class: 'fline' }, fileThumb(f),
+    el('div', { class: 'grow', style: 'min-width:0' },
+      el('a', { class: 'fname', href: '/api/files/' + f.id + (isImg ? '/view' : '/download'), target: isImg ? '_blank' : null, rel: 'noopener' }, f.name),
+      el('div', { class: 'tiny muted' }, [fmtSize(f.size), new Date(f.created.replace(' ', 'T') + 'Z').toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: (S.meta && S.meta.timezone) || 'America/Paramaribo' }), f.uploaded_by_client ? 'sent by client' : f.uploaded_by_name && f.uploaded_by_name.split(' ')[0]].filter(Boolean).join(' - '))),
+    extra);
+}
+function filesPanel(entity, id, o) {
+  o = o || {};
+  const list = el('div', { class: 'flist' });
+  const share = el('input', { type: 'checkbox' });
+  const draw = async () => {
+    let fs = [];
+    try { fs = await get(`/api/files?entity=${entity}&id=${id}`); } catch (e) { list.replaceChildren(el('div', { class: 'err' }, e.message)); return; }
+    list.replaceChildren(...(fs.length ? fs.map(f => fileLine(f, el('div', { class: 'row gap-s' },
+      o.shareable ? el('label', { class: 'switch tiny', title: 'Show this file to the client in their portal' }, el('input', { type: 'checkbox', checked: !!f.shared, onchange: async e => { try { await put('/api/files/' + f.id, { shared: e.target.checked }); toast(e.target.checked ? 'Client can see this file' : 'Hidden from client'); } catch (x) { toast(x.message, true); e.target.checked = !e.target.checked; } } }), el('span', {}, 'Client')) : null,
+      el('button', { class: 'iconbtn', title: 'Delete file', 'aria-label': 'Delete ' + f.name, onclick: () => confirmBox('Delete this file?', f.name + ' is removed for good.', 'Delete', async () => { await del('/api/files/' + f.id); toast('File deleted'); draw(); }) }, icon('trash', 's'))))) : [el('div', { class: 'small muted', style: 'padding:6px 0' }, 'No files yet.')]));
+  };
+  const input = el('input', { type: 'file', multiple: true, accept: FILE_ACCEPT, style: 'display:none' });
+  const send = async files => {
+    for (const f of files) {
+      try { await uploadFile(`/api/files?entity=${entity}&id=${id}&shared=${share.checked ? 1 : 0}`, f); toast('Uploaded ' + f.name); } catch (e) { toast(e.message, true); }
+    }
+    draw();
+  };
+  input.addEventListener('change', () => { send([...input.files]); input.value = ''; });
+  const drop = el('div', { class: 'drop', tabindex: 0, role: 'button', onclick: () => input.click(), onkeydown: e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); input.click(); } } },
+    icon('upload'), el('div', {}, el('b', {}, 'Add files or photos'), el('div', { class: 'tiny muted' }, 'Tap to choose, take a photo, or drop files here. Images, PDF, Word, Excel, up to 10 MB.')));
+  ['dragover', 'dragenter'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.add('over'); }));
+  ['dragleave', 'drop'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove('over'); }));
+  drop.addEventListener('drop', e => send([...(e.dataTransfer.files || [])]));
+  draw();
+  return el('div', { class: 'card', style: o.compact ? 'background:var(--cream2);margin-top:6px' : '' }, el('h3', { style: 'font-size:17px' }, o.title || 'Files and images'), list, drop, input,
+    o.shareable ? el('label', { class: 'switch mt-s small' }, share, el('span', {}, 'Show new files to the client in their portal')) : null);
+}
+function portalFilesCard(files) {
+  const input = el('input', { type: 'file', multiple: true, accept: FILE_ACCEPT, style: 'display:none' });
+  input.addEventListener('change', async () => {
+    for (const f of [...input.files]) { try { await uploadFile('/api/portal/files', f); toast('Sent to TaskUs: ' + f.name); } catch (e) { toast(e.message, true); } }
+    renderPortal();
+  });
+  return el('div', { class: 'card mb' }, el('div', { class: 'card-head' }, el('h3', {}, 'Documents'), el('button', { class: 'btn sm primary', onclick: () => input.click() }, icon('upload', 's'), 'Send a file or photo')), input,
+    files.length ? el('div', { class: 'flist' }, files.map(f => fileLine(f, f.mine ? el('button', { class: 'iconbtn', 'aria-label': 'Remove ' + f.name, onclick: () => confirmBox('Remove this file?', f.name, 'Remove', async () => { await del('/api/portal/files/' + f.id); renderPortal(); }) }, icon('trash', 's')) : null))) : el('div', { class: 'small muted' }, 'Documents TaskUs shares with you, and files you send us, appear here.'));
+}
+
+// ------------------------------------------------------------------ search and quick add (press / anywhere)
+function openPalette(addMode) {
+  if (document.querySelector('.palette') || !S.user || S.user.role === 'client') return;
+  let seq = 0, rowsData = [], sel = 0, preview = null, timer = null;
+  const input = el('input', { type: 'text', class: 'pal-in', maxlength: 300, autocomplete: 'off', spellcheck: 'false', 'aria-label': 'Search or add',
+    placeholder: addMode ? 'Type what to add: BTW Palm Trading every month on the 15th' : 'Search clients, deadlines, files... or type to add: call Kasimex tomorrow 10:00' });
+  const listEl = el('div', { class: 'pal-list', role: 'listbox' });
+  const back = el('div', { class: 'backdrop palette' }, el('div', { class: 'pal' }, input, listEl,
+    el('div', { class: 'pal-foot' }, el('span', {}, 'Enter = go'), el('span', {}, 'Up and Down = choose'), el('span', {}, 'Esc = close'))));
+  const close = () => { back.remove(); document.removeEventListener('keydown', onKey, true); };
+  const looksLikeAdd = (q, pv) => !!pv && (/^\+/.test(q) || addMode || (!pv.date_guessed) || pv.recurrence !== 'none');
+  const go = h => { close(); location.hash = h; };
+  const run = async row => {
+    if (!row) return;
+    if (row.add) {
+      try {
+        const r = await post('/api/quick-add', { text: input.value.replace(/^\s*\+\s*/, '') });
+        close(); rerender();
+        toastAction('Added: ' + r.summary, 'Undo', async () => { await del((r.kind === 'meeting' ? '/api/meetings/' : '/api/items/') + r.id); toast('Removed'); rerender(); });
+      } catch (e) { toast(e.message, true); }
+    } else if (row.go) { go(row.go); }
+  };
+  const draw = () => {
+    listEl.replaceChildren(...rowsData.map((r, i) => el('div', { class: 'pal-row' + (i === sel ? ' on' : ''), role: 'option', 'aria-selected': i === sel ? 'true' : 'false', onmouseenter: () => { sel = i; draw(); }, onclick: () => run(r) },
+      el('span', { class: 'pal-k ' + (r.add ? 'add' : '') }, r.kind), el('span', { class: 'pal-t' }, r.title, r.sub ? el('small', {}, r.sub) : null))));
+    const on = listEl.querySelector('.on'); if (on && on.scrollIntoView) on.scrollIntoView({ block: 'nearest' });
+  };
+  const nav = [['Today', '#/today'], ['Clients', '#/clients'], ['Deadlines & tasks', '#/deadlines'], ['Meetings', '#/meetings'], ['Social media', '#/social'], ['Reports', '#/reports'], ['Alerts', '#/alerts'], ['Settings', '#/settings']];
+  const idle = () => { rowsData = nav.map(n => ({ kind: 'Go to', title: n[0], go: n[1] })); sel = 0; draw(); };
+  const find = async () => {
+    const q = input.value.trim(); const my = ++seq;
+    if (q.length < 2) { idle(); return; }
+    const [res, pv] = await Promise.all([get('/api/search?q=' + encodeURIComponent(q.replace(/^\+\s*/, ''))).catch(() => null), post('/api/quick-add', { text: q.replace(/^\s*\+\s*/, ''), preview: true }).catch(() => null)]);
+    if (my !== seq) return;
+    preview = pv; const out = [];
+    const clientHash = id => '#/clients/' + id;
+    if (res) {
+      res.clients.forEach(c => out.push({ kind: 'Client', title: c.name.replace(/^SAMPLE - /, ''), sub: cap(c.status), go: clientHash(c.id) }));
+      res.items.forEach(i => out.push({ kind: i.kind === 'task' ? 'Task' : 'Deadline', title: i.title, sub: [i.client_name, fmtDate(i.due_date), i.status === 'done' ? 'done' : ''].filter(Boolean).join(' - '), go: '#/deadlines/' + i.id }));
+      res.meetings.forEach(m => out.push({ kind: 'Meeting', title: m.title, sub: fmtDate(m.start) + ' ' + fmtTime(m.start), go: '#/meetings/' + m.id }));
+      res.posts.forEach(x => out.push({ kind: 'Post', title: x.title, sub: fmtDate(x.scheduled_date), go: '#/social' }));
+      res.files.forEach(f => out.push({ kind: 'File', title: f.name, go: f.entity === 'client' ? clientHash(f.entity_id) : f.entity === 'item' ? '#/deadlines/' + f.entity_id : '#/meetings/' + f.entity_id }));
+    }
+    const addRow = pv ? { add: true, kind: 'Add', title: pv.summary } : null;
+    const addFirst = addRow && looksLikeAdd(q, pv);
+    rowsData = addFirst ? [addRow, ...out] : addRow ? [...out, addRow] : out;
+    if (!rowsData.length) rowsData = [{ kind: '', title: 'Nothing found for "' + q + '"' }];
+    sel = 0; draw();
+  };
+  const onKey = e => {
+    if (e.key === 'Escape') { e.preventDefault(); close(); }
+    else if (e.key === 'ArrowDown') { e.preventDefault(); sel = Math.min(rowsData.length - 1, sel + 1); draw(); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); sel = Math.max(0, sel - 1); draw(); }
+    else if (e.key === 'Enter') { e.preventDefault(); run(rowsData[sel]); }
+  };
+  document.addEventListener('keydown', onKey, true);
+  input.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(find, 180); });
+  back.addEventListener('mousedown', e => { if (e.target === back) close(); });
+  document.body.appendChild(back); idle(); input.focus();
+}
+function shortcutsHelp() {
+  const m = modal('Keyboard shortcuts', el('div', {}, [['/', 'Search anything, or type a line to add it'], ['Ctrl or Cmd + K', 'Same as /'], ['?', 'Show this list'], ['Esc', 'Close a window']].map(r => el('div', { class: 'row between', style: 'padding:6px 0;border-bottom:1px solid var(--line)' }, el('kbd', {}, r[0]), el('span', { class: 'small' }, r[1]))),
+    el('p', { class: 'small muted' }, 'Examples to type after pressing /: "BTW Palm Trading every month on the 15th", "call Kasimex tomorrow 10:30", "payroll end of month for Ben urgent", "send invoice friday".'),
+    el('div', { class: 'row mt', style: 'justify-content:flex-end' }, el('button', { class: 'btn primary', onclick: () => m.close() }, 'Close'))));
+}
+document.addEventListener('keydown', e => {
+  if (!S.user || S.user.role === 'client' || S.user.must_change || S.user.needs_2fa) return;
+  const t = e.target, typing = t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable);
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); openPalette(); return; }
+  if (typing || e.ctrlKey || e.metaKey || e.altKey || document.querySelector('.backdrop')) return;
+  if (e.key === '/') { e.preventDefault(); openPalette(); }
+  else if (e.key === '?') { e.preventDefault(); shortcutsHelp(); }
+});
+
+// ------------------------------------------------------------------ standard deadlines for a client
+async function standardDeadlinesModal(clientId, after) {
+  let list = [];
+  try { list = await get(`/api/clients/${clientId}/standard-deadlines`); } catch (e) { toast(e.message, true); return; }
+  list = list.filter(x => !x.exists);
+  if (!list.length) { toast('This client already has all the standard deadlines'); return; }
+  const rowsEl = list.map(x => { const cb = el('input', { type: 'checkbox', checked: true }); const d = el('input', { type: 'date', value: x.suggested_date, 'aria-label': 'First due date for ' + x.title });
+    return { x, cb, d, node: el('div', { class: 'row between', style: 'padding:8px 0;border-bottom:1px solid var(--line);gap:10px' }, el('label', { class: 'switch grow' }, cb, el('span', {}, el('b', {}, x.title), el('div', { class: 'tiny muted' }, x.service + ' - repeats ' + ({ monthly: 'every month', quarterly: 'every 3 months', yearly: 'every year' }[x.recurrence] || x.recurrence)))), d) }; });
+  const err = el('div', { class: 'err hidden' });
+  const m = modal('Standard deadlines for this client', el('div', {},
+    el('div', { class: 'note mb' }, 'The first due date is a suggestion (the 15th). Please check each date against the legal due date before you save. After one is ticked off, the next one is created automatically.'),
+    err, ...rowsEl.map(r => r.node),
+    el('div', { class: 'row mt', style: 'justify-content:flex-end' }, el('button', { class: 'btn', onclick: () => m.close() }, 'Skip'),
+      el('button', { class: 'btn primary', onclick: async () => {
+        const items = rowsEl.filter(r => r.cb.checked).map(r => ({ title: r.x.title, due_date: r.d.value }));
+        if (!items.length) { m.close(); return; }
+        try { const r = await post(`/api/clients/${clientId}/standard-deadlines`, { items }); m.close(); toast(r.created + ' deadline' + (r.created === 1 ? '' : 's') + ' added'); if (after) after(); } catch (e) { err.textContent = e.message; err.classList.remove('hidden'); }
+      } }, 'Add selected'))), { noFocus: true });
+}
+
+// ------------------------------------------------------------------ Today: what needs doing now
+function laterButton(it, after) {
+  const btn = el('button', { class: 'btn sm later', 'aria-label': 'Move to later: ' + it.title, onclick: e => {
+    e.stopPropagation();
+    const mv = async body => { try { await post(`/api/items/${it.id}/snooze`, body); toast('Moved to a later date'); after(); } catch (x) { toast(x.message, true); } };
+    const t = parseD(S.today); const toMon = ((8 - t.getDay()) % 7) || 7;
+    const date = el('input', { type: 'date', min: S.today, 'aria-label': 'Pick a date' });
+    date.addEventListener('change', () => { if (date.value) mv({ date: date.value }); });
+    popover(btn, el('div', { class: 'menu' }, el('button', { onclick: () => mv({ days: 1 }) }, 'Tomorrow'), el('button', { onclick: () => mv({ days: 3 }) }, 'In 3 days'), el('button', { onclick: () => mv({ days: toMon }) }, 'Next Monday'), el('button', { onclick: () => mv({ days: 14 }) }, 'In 2 weeks'), el('div', { class: 'menu-date' }, date)));
+  } }, 'Later');
+  return btn;
+}
+VIEWS.today = async () => {
+  const mine = sessionStorageGet('mine') !== '0';
+  const d = await get('/api/dashboard' + (mine ? '?mine=1' : ''));
+  const hr = parseInt(new Date().toLocaleTimeString('en-GB', { hour: '2-digit', hour12: false, timeZone: S.meta.timezone }), 10);
+  const hello = (hr < 12 ? 'Good morning' : hr < 18 ? 'Good afternoon' : 'Good evening') + ', ' + S.user.name.split(' ')[0];
+  const all = [...d.overdue, ...d.soon];
+  const requests = all.filter(i => i.source === 'portal');
+  const rest = i => i.source !== 'portal';
+  const overdue = d.overdue.filter(rest), today = d.soon.filter(i => rest(i) && i.due_date === S.today), week = d.soon.filter(i => rest(i) && i.due_date !== S.today);
+  const meetToday = d.meetings.filter(m => m.start.slice(0, 10) === S.today), meetSoon = d.meetings.filter(m => m.start.slice(0, 10) !== S.today).slice(0, 4);
+  const postsDue = d.posts.filter(p => p.scheduled_date <= S.today);
+  const toggle = el('div', { class: 'tabs' }, ['Mine', 'Everyone'].map(t => el('button', { class: (t === 'Mine') === mine ? 'on' : '', onclick: () => { sessionStorageSet('mine', t === 'Mine' ? '1' : '0'); rerender(); } }, t)));
+  const todoCount = overdue.length + today.length + requests.length + meetToday.length + postsDue.length;
+  const wrap = el('div', {});
+  wrap.appendChild(el('div', { class: 'hero rise' }, el('div', { class: 'top' }, el('div', {},
+    el('div', { class: 'pill' }, el('i'), todoCount ? `${todoCount} thing${todoCount === 1 ? '' : 's'} for today` : 'All clear for today'), el('h1', {}, hello), el('div', { class: 'sub' }, fmtLong(S.today))), toggle),
+    el('button', { class: 'bigadd', onclick: () => openPalette(true) }, icon('plus'), el('span', {}, 'Add anything: "BTW Palm Trading every month on the 15th"'), el('kbd', {}, '/'))));
+  const sect = (title, nodes, cls) => nodes.length ? el('div', { class: 'card flush rise' }, el('div', { class: 'card-head', style: 'padding:16px 18px 0' }, el('h3', { class: cls || '' }, title, el('span', { class: 'badge', style: 'margin-left:8px' }, nodes.length))), el('div', { class: 'list' }, nodes)) : null;
+  const rowFor = i => { const r = itemRow(i, { after: rerender }); r.appendChild(laterButton(i, rerender)); return r; };
+  const meetRow = m => el('div', { class: 'li click', onclick: () => meetingForm(m, rerender) }, el('div', { style: 'min-width:54px;text-align:center' }, el('div', { class: 't' }, fmtTime(m.start)), el('div', { class: 'tiny muted' }, m.duration_min + ' min')),
+    el('div', { class: 'grow' }, el('div', { class: 't' }, m.title), el('div', { class: 'meta' }, m.client_name ? el('span', {}, m.client_name) : null, m.location ? el('span', {}, m.location) : null)),
+    m.start.slice(0, 10) !== S.today ? el('div', { class: 'due' }, fmtDate(m.start)) : null);
+  const postRow = p => el('div', { class: 'li' }, el('div', { class: 'grow' }, el('div', { class: 't' }, p.title), el('div', { class: 'meta' }, el('span', {}, p.platform), el('span', { class: 'badge ' + postBadge(p.status) }, p.status))),
+    p.status === 'approved' ? el('button', { class: 'btn sm primary', onclick: async () => { try { await put('/api/social/' + p.id, Object.assign({}, p, { status: 'posted', owner_id: p.owner_id || null })); toast('Marked as posted'); rerender(); } catch (e) { toast(e.message, true); } } }, 'Posted') : el('button', { class: 'btn sm', onclick: () => postForm(p, rerender) }, 'Open'));
+  const blocks = [
+    sect('Client requests', requests.map(rowFor), 'red'), sect('Overdue', overdue.map(rowFor), 'red'), sect('Today', [...meetToday.map(meetRow), ...today.map(rowFor)]),
+    sect('Social posts to publish', postsDue.map(postRow)), sect('This week', [...week.slice(0, 8).map(rowFor), ...meetSoon.map(meetRow)])].filter(Boolean);
+  if (!blocks.length) wrap.appendChild(el('div', { class: 'card empty rise' }, el('div', { style: 'font-size:34px' }, 'All clear'), el('div', {}, 'Nothing is due this week. Press / to add something.')));
+  else blocks.forEach(b => wrap.appendChild(b));
+  wrap.appendChild(el('div', { class: 'small muted', style: 'margin-top:14px' }, 'Tick the circle when it is done. Press Later to move it. The Overview page in the menu has the team picture.'));
+  return wrap;
+};
+
+// ------------------------------------------------------------------ reports
+VIEWS.reports = async () => {
+  if (S.user.role === 'client') return el('div', { class: 'err' }, 'Not available');
+  const months = parseInt(sessionStorageGet('rep_months') || '6', 10);
+  const r = await get('/api/reports?months=' + months);
+  const mName = m => new Date(m + '-01T00:00:00').toLocaleDateString('en-GB', { month: 'short', year: '2-digit' });
+  const sel = el('select', { 'aria-label': 'Period', onchange: e => { sessionStorageSet('rep_months', e.target.value); rerender(); } }, [3, 6, 12].map(n => el('option', { value: n }, 'Last ' + n + ' months')));
+  sel.value = String(months);
+  const wrap = el('div', { class: 'report' });
+  wrap.appendChild(head('Reports', 'Made ' + r.generated + ' - period starts ' + fmtLong(r.from), el('div', { class: 'row no-print' }, sel, el('button', { class: 'btn', onclick: () => window.print() }, icon('print', 's'), 'Print or save as PDF'))));
+  const tile = (n, l, cls) => el('div', { class: 'stat ' + (cls || '') }, el('div', { class: 'n' }, n), el('div', { class: 'l' }, l));
+  const sm = r.summary;
+  wrap.appendChild(el('div', { class: 'grid g4 mb' }, tile(sm.open, 'Open items'), tile(sm.overdue, 'Overdue now', sm.overdue ? 'bad' : 'good'), tile(sm.on_time_pct === null ? '-' : sm.on_time_pct + '%', 'Finished on time', 'good'), tile(sm.done, 'Finished in period')));
+  wrap.appendChild(el('div', { class: 'grid g4 mb' }, tile(sm.clients_active, 'Active clients'), tile(sm.prospects, 'Prospects'), tile(sm.meetings, 'Meetings in period'), tile(sm.posts_done, 'Social posts published')));
+  const table = (title, cols, data, csvName, mapper, onRow) => {
+    const rowsOut = data.map(mapper);
+    return el('div', { class: 'card flush mb' }, el('div', { class: 'card-head', style: 'padding:16px 18px 0' }, el('h3', {}, title),
+      el('button', { class: 'btn sm no-print', onclick: () => downloadCsv(csvName, cols, rowsOut) }, icon('download', 's'), 'CSV')),
+      el('div', { class: 'scroll-x' }, el('table', { class: 't' }, el('thead', {}, el('tr', {}, cols.map(c => el('th', {}, c)))), el('tbody', {}, rowsOut.length ? rowsOut.map((row, i) => el('tr', { class: onRow ? 'click' : '', onclick: onRow ? () => onRow(data[i]) : null }, row.map(c => el('td', {}, c === null || c === undefined ? '-' : String(c))))) : [el('tr', {}, el('td', { colspan: cols.length, class: 'muted' }, 'No data yet'))]))));
+  };
+  const max = Math.max(1, ...r.by_month.map(m => m.on_time + m.late + m.open_overdue));
+  wrap.appendChild(el('div', { class: 'card mb' }, el('h3', {}, 'Deadlines and tasks by due month'), el('div', { class: 'bars' }, r.by_month.map(m => el('div', { class: 'barcol', title: `${mName(m.month)}: ${m.on_time} on time, ${m.late} late, ${m.open_overdue} still overdue` },
+    el('div', { class: 'stack' }, el('i', { class: 'ot', style: `height:${m.on_time / max * 100}%` }), el('i', { class: 'lt', style: `height:${m.late / max * 100}%` }), el('i', { class: 'od', style: `height:${m.open_overdue / max * 100}%` })), el('div', { class: 'tiny muted' }, mName(m.month))))),
+    el('div', { class: 'legend2' }, el('span', {}, el('i', { class: 'ot' }), 'On time'), el('span', {}, el('i', { class: 'lt' }), 'Late'), el('span', {}, el('i', { class: 'od' }), 'Still overdue'))));
+  wrap.appendChild(table('Team workload', ['Person', 'Open', 'Overdue', 'Due next 7 days', 'Finished', 'On time %', 'Meetings'], r.people, 'team-workload.csv', p => [p.name, p.open, p.overdue, p.next7, p.done, p.on_time_pct === null ? '-' : p.on_time_pct + '%', p.meetings]));
+  wrap.appendChild(table('Clients', ['Client', 'Status', 'Services', 'Open', 'Overdue', 'Next deadline', 'Finished', 'On time %', 'Meetings', 'Files'], r.clients, 'clients-report.csv',
+    c => [c.name.replace(/^SAMPLE - /, ''), cap(c.status), c.services.join('; '), c.open, c.overdue, c.next_due ? fmtDate(c.next_due) + ' ' + c.next_title : '-', c.done, c.on_time_pct === null ? '-' : c.on_time_pct + '%', c.meetings, c.files], c => { location.hash = '#/clients/' + c.id; }));
+  wrap.appendChild(table('Service lines', ['Service', 'Open', 'Overdue', 'Finished', 'Finished on time'], r.services, 'service-lines.csv', x => [x.service, x.open, x.overdue, x.done, x.on_time]));
+  wrap.appendChild(table('Social media', ['Month', 'Published', 'Planned', 'Facebook', 'Instagram'], r.posts, 'social-media.csv', x => [mName(x.month), x.posted, x.planned, x.Facebook, x.Instagram]));
+  return wrap;
+};
+
+// ------------------------------------------------------------------ security log and backup (directors)
+function deviceName(ua) {
+  ua = ua || ''; const os = /iPhone|iPad/.test(ua) ? 'iPhone/iPad' : /Android/.test(ua) ? 'Android' : /Mac OS X/.test(ua) ? 'Mac' : /Windows/.test(ua) ? 'Windows' : /Linux/.test(ua) ? 'Linux' : '';
+  const br = /Edg\//.test(ua) ? 'Edge' : /Chrome\//.test(ua) ? 'Chrome' : /Firefox\//.test(ua) ? 'Firefox' : /Safari\//.test(ua) ? 'Safari' : '';
+  return [br, os].filter(Boolean).join(' on ') || '-';
+}
+async function loginLogCard() {
+  const log = await get('/api/login-log');
+  const bad = log.filter(l => !l.result.startsWith('ok')).length;
+  return el('div', { class: 'card flush scroll-x' }, el('div', { class: 'note', style: 'margin:12px' }, bad ? `${bad} failed attempt${bad === 1 ? '' : 's'} in the last ${log.length} entries. Look for many failures on one person or from one address.` : 'No failed attempts recorded.'),
+    el('table', { class: 't' }, el('thead', {}, el('tr', {}, ['When', 'Person', 'Result', 'Address', 'Device'].map(h => el('th', {}, h)))),
+      el('tbody', {}, log.slice(0, 40).map(l => el('tr', {}, el('td', { class: 'small' }, new Date(l.created.replace(' ', 'T') + 'Z').toLocaleString('en-GB', { timeZone: S.meta.timezone, day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })),
+        el('td', {}, l.name || l.email), el('td', {}, el('span', { class: 'badge ' + (l.result.startsWith('ok') ? 'green' : 'red') }, l.result)), el('td', { class: 'small' }, l.ip), el('td', { class: 'small' }, deviceName(l.agent)))))));
+}
+function backupCard() {
+  return el('div', { class: 'card' }, el('h3', {}, 'Backup'),
+    el('p', { class: 'small', style: 'margin-top:0' }, 'One file with all your data and every uploaded document. Render also keeps a daily copy of the disk, but keep your own copy once a month.'),
+    el('button', { class: 'btn', onclick: () => formModal({ title: 'Download full backup', submitLabel: 'Download', fields: [{ name: 'password', label: 'Your password', type: 'password', required: true }],
+      extra: () => el('p', { class: 'small muted' }, 'The backup contains client data. Save it somewhere private.'),
+      onSubmit: async v => { const r = await post('/api/backup/prepare', { password: v.password }); const a = el('a', { href: r.url }); document.body.appendChild(a); a.click(); a.remove(); toast('Your backup is downloading'); } }) }, icon('download', 's'), 'Download full backup'));
+}
 
 // ------------------------------------------------------------------ start
 async function start() {

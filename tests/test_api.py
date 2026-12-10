@@ -24,21 +24,24 @@ class Client:
         self.jar = http.cookiejar.CookieJar()
         self.op = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(self.jar))
 
-    def call(self, method, path, body=None, hub=True, raw=False):
-        h = {}
+    def call(self, method, path, body=None, hub=True, raw=False, headers=None, data=None, full=False):
+        h = dict(headers or {})
         if hub:
             h["X-Hub"] = "1"
-        data = None
         if body is not None:
             data = json.dumps(body).encode()
             h["Content-Type"] = "application/json"
+        elif data is not None:
+            h["Content-Type"] = "application/octet-stream"
         req = urllib.request.Request(BASE + path, data=data, method=method, headers=h)
         try:
             r = self.op.open(req, timeout=20)
             txt = r.read()
+            self.last_headers = r.headers
             return r.status, (txt if raw else json.loads(txt or b"{}"))
         except urllib.error.HTTPError as e:
             txt = e.read()
+            self.last_headers = e.headers
             try:
                 return e.code, json.loads(txt)
             except Exception:
@@ -58,7 +61,8 @@ def main():
                 time.sleep(.2)
         logins = open(os.path.join(tmp, "first-logins.txt")).read()
         pw = {m.group(1): m.group(2) for m in re.finditer(r"(\S+@\S+)\s+(\S+)\s*$", logins, re.M)}
-        today = dt.date.today()
+        from zoneinfo import ZoneInfo
+        today = dt.datetime.now(ZoneInfo("America/Paramaribo")).date()  # the app works in Suriname time, not UTC
         print("\nLogin and security")
         a = Client()
         s, r = a.call("GET", "/api/me"); check("not logged in -> 401", s == 401)
@@ -113,7 +117,9 @@ def main():
         s, r = a.call("POST", "/api/meetings", {"title": "Review", "start": t, "duration_min": 45, "client_id": cid, "attendee_ids": [1, 2], "owner_id": 1, "shared": True}); check("create meeting", s == 200); mid = r["id"]
         from zoneinfo import ZoneInfo
         soon = (dt.datetime.now(ZoneInfo("America/Paramaribo")) + dt.timedelta(minutes=40)).strftime("%Y-%m-%dT%H:%M")
-        later = (dt.datetime.now(ZoneInfo("America/Paramaribo")) + dt.timedelta(hours=5)).strftime("%Y-%m-%dT%H:%M")
+        _now = dt.datetime.now(ZoneInfo("America/Paramaribo"))
+        _later = min(_now + dt.timedelta(hours=5), _now.replace(hour=23, minute=59))  # keep it on today's date even late in the evening
+        later = max(_later, _now + dt.timedelta(minutes=90)).strftime("%Y-%m-%dT%H:%M")
         s, r = a.call("POST", "/api/meetings", {"title": "Starts soon", "start": soon, "owner_id": 1}); check("create meeting starting in 40 min", s == 200)
         s, r = a.call("POST", "/api/meetings", {"title": "Later today", "start": later, "owner_id": 1}); check("create meeting in 5 hours", s == 200)
         s, r = a.call("POST", "/api/meetings", {"title": "Bad", "start": "tomorrow"}); check("bad start refused", s == 400)
@@ -215,12 +221,14 @@ def main():
             srv.kill()
         shutil.rmtree(tmp, ignore_errors=True)
     security_checks()
+    feature_checks()
     print("\n%d passed, %d failed" % (PASS, FAIL))
     sys.exit(1 if FAIL else 0)
 
 
 # ---------------------------------------------------------------- forgot password + two-step verification
 import base64, hashlib, hmac, sqlite3, struct
+from zoneinfo import ZoneInfo
 
 
 def totp(secret, step):
@@ -342,6 +350,244 @@ def security_checks():
             srv.kill()
         shutil.rmtree(tmp, ignore_errors=True)
         BASE = old_base
+
+
+# ---------------------------------------------------------------- hardening, uploads, quick add, reports
+import zipfile, io, struct as _struct, zlib
+
+PNG = (b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89"
+       b"\x00\x00\x00\rIDATx\x9cc\xf8\xff\xff?\x00\x05\xfe\x02\xfe\xa7\x9a\xb2\x8e\x00\x00\x00\x00IEND\xaeB`\x82")
+
+
+def make_docx(good=True):
+    b = io.BytesIO()
+    with zipfile.ZipFile(b, "w") as z:
+        z.writestr("[Content_Types].xml", "<Types/>")
+        z.writestr("word/document.xml" if good else "other/readme.xml", "<doc/>")
+    return b.getvalue()
+
+
+def feature_checks():
+    global BASE
+    sys.path.insert(0, ROOT)
+    import server as S
+    port = PORT + 2
+    old_base, BASE = BASE, "http://127.0.0.1:%d" % port
+    tmp = tempfile.mkdtemp()
+    first = "First-password-2026"
+    env = dict(os.environ, HUB_DATA_DIR=tmp, HUB_PORT=str(port), HUB_HOST="127.0.0.1", HUB_NO_SAMPLE="1", HUB_INITIAL_PASSWORD=first,
+               HUB_REQUIRE_2FA="0", HUB_TRUST_PROXY="1", HUB_UPLOAD_QUOTA_MB="1")
+    srv = subprocess.Popen([sys.executable, os.path.join(ROOT, "server.py")], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    dbp = os.path.join(tmp, "taskus-hub.db")
+
+    def login(email, pw, ip=None):
+        c = Client()
+        s, r = c.call("POST", "/api/login", {"email": email, "password": pw}, headers={"X-Forwarded-For": ip} if ip else None)
+        return c, s, r
+    try:
+        for _ in range(50):
+            try:
+                urllib.request.urlopen(BASE + "/healthz", timeout=1); break
+            except Exception:
+                time.sleep(.2)
+        print("\nHardening")
+        # headers as they are on the live site (HTTPS), checked on a second copy with secure cookies switched on
+        tmp2 = tempfile.mkdtemp(); port2 = port + 1
+        env2 = dict(env, HUB_DATA_DIR=tmp2, HUB_PORT=str(port2), HUB_SECURE_COOKIES="1")
+        srv2 = subprocess.Popen([sys.executable, os.path.join(ROOT, "server.py")], env=env2, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        try:
+            for _ in range(50):
+                try:
+                    urllib.request.urlopen("http://127.0.0.1:%d/healthz" % port2, timeout=1); break
+                except Exception:
+                    time.sleep(.2)
+            BASE = "http://127.0.0.1:%d" % port2
+            h2 = Client(); s, r = h2.call("POST", "/api/login", {"email": "shine@taskuscs.com", "password": first})
+            ck = h2.last_headers.get("Set-Cookie", "")
+            check("login sets a Strict, Secure, HttpOnly cookie", s == 200 and "SameSite=Strict" in ck and "Secure" in ck and "HttpOnly" in ck, ck)
+            check("HSTS header sent", "max-age=31536000" in (h2.last_headers.get("Strict-Transport-Security") or ""))
+            csp = h2.last_headers.get("Content-Security-Policy", "")
+        finally:
+            BASE = "http://127.0.0.1:%d" % port
+            srv2.terminate(); shutil.rmtree(tmp2, ignore_errors=True)
+        a, s, r = login("shine@taskuscs.com", first, "10.0.0.1")
+        check("strict content security policy", "object-src 'none'" in csp and "base-uri 'self'" in csp and "frame-ancestors 'none'" in csp)
+        check("extra browser protections", "camera=()" in (h2.last_headers.get("Permissions-Policy") or "") and h2.last_headers.get("X-Content-Type-Options") == "nosniff")
+        s, r = a.call("POST", "/api/password", {"old": first, "new": "Password12345"}); check("common password refused", s == 400 and "too easy" in r["error"])
+        for weak in ("taskus2026!!", "aaaaaaaaaaaa", "1234567890123", "shine@taskuscs.com"):
+            s, r = a.call("POST", "/api/password", {"old": first, "new": weak}); check("weak password refused: " + weak, s == 400)
+        s, r = a.call("POST", "/api/password", {"old": first, "new": "Shine-own-pass-2026"}); check("good password accepted", s == 200)
+        PW = "Shine-own-pass-2026"
+        # lock-out is per visitor, so an attacker cannot lock the real person out
+        for i in range(7):
+            s, r = Client().call("POST", "/api/login", {"email": "shine@taskuscs.com", "password": "bad%d" % i}, headers={"X-Forwarded-For": "6.6.6.6"})
+        check("attacker address is blocked after 5 tries", s == 429, str(s))
+        c2, s, r = login("shine@taskuscs.com", PW, "7.7.7.7"); check("real person on another address still logs in", s == 200)
+        s, r = Client().call("POST", "/api/login", {"email": "shine@taskuscs.com", "password": PW}, headers={"X-Forwarded-For": "6.6.6.6"}); check("blocked address stays blocked even with the right password", s == 429)
+        s, r = Client().call("POST", "/api/login", {"email": "kim@taskuscs.com", "password": "x"}, headers={"X-Forwarded-For": "not-an-ip"}); check("fake address header is ignored safely", s == 401)
+        for i in range(32):
+            s, r = Client().call("POST", "/api/login", {"email": "jerome@taskuscs.com", "password": "bad"}, headers={"X-Forwarded-For": "20.0.%d.%d" % (i // 200, i % 200 + 1)})
+        check("one account cannot be guessed from many addresses", s == 429, str(s))
+        cj, s, r = login("jerome@taskuscs.com", first, "21.0.0.1"); check("account-wide cap blocks even the right password for a while", s == 429)
+        # login record
+        s, log = c2.call("GET", "/api/login-log"); check("director sees the login record", s == 200 and any(l["result"] == "wrong password" for l in log) and any(l["result"] == "ok" for l in log) and all("ip" in l for l in log))
+        check("login record shows real addresses", any(l["ip"] == "6.6.6.6" for l in log) and any(l["ip"] == "7.7.7.7" for l in log))
+        con = sqlite3.connect(dbp); con.row_factory = sqlite3.Row
+        ben_pw = None
+        # staff cannot read the record: make a staff user
+        s, r = c2.call("POST", "/api/users", {"name": "Sam Staff", "email": "sam@taskuscs.com", "role": "staff"}); check("director adds staff", s == 200)
+        sam_pw = r["temp_password"]
+        sm, s, r = login("sam@taskuscs.com", sam_pw, "8.8.8.8"); sm.call("POST", "/api/password", {"old": sam_pw, "new": "Sam-own-pass-2026"})
+        s, r = sm.call("GET", "/api/login-log"); check("staff cannot read the login record", s == 403)
+        s, r = sm.call("GET", "/api/users"); check("staff cannot list logins", s == 403)
+        s, r = sm.call("GET", "/api/settings"); check("staff cannot read settings", s == 403)
+        s, r = sm.call("POST", "/api/backup/prepare", {"password": "Sam-own-pass-2026"}); check("staff cannot make a backup", s == 403)
+        # sign out other devices
+        d1, s, r = login("shine@taskuscs.com", PW, "10.0.0.2"); d2, s, r = login("shine@taskuscs.com", PW, "10.0.0.3")
+        s, r = d1.call("POST", "/api/sessions/revoke-others"); check("sign out other devices", s == 200 and r["signed_out"] >= 2)
+        s, r = d2.call("GET", "/api/me"); check("other device is logged out", s == 401)
+        s, r = d1.call("GET", "/api/me"); check("this device stays logged in", s == 200)
+        # idle timeout
+        con.execute("UPDATE sessions SET last_seen=? WHERE token_hash IN (SELECT token_hash FROM sessions s JOIN users u ON u.id=s.user_id WHERE u.email='sam@taskuscs.com')", ("2000-01-01 00:00:00",)); con.commit()
+        s, r = sm.call("GET", "/api/me"); check("idle session is ended", s == 401)
+        # sizes and floods
+        s, r = d1.call("POST", "/api/clients", data=b"x" * 1_200_000); check("oversized request refused", s == 413)
+        s, r = d1.call("POST", "/api/clients", {"name": "X"}, hub=False); check("no cross-site header, no write", s == 403)
+        flood = Client(); last = 0
+        for i in range(640):
+            last, _ = flood.call("GET", "/api/me", headers={"X-Forwarded-For": "9.9.9.9"})
+        check("request flood is slowed down", last == 429, str(last))
+        s, r = d1.call("GET", "/api/me"); check("flood from one address does not affect others", s == 200)
+
+        print("\nClients, owners and standard deadlines")
+        s, r = d1.call("POST", "/api/users", {"name": "Ben Becker2", "email": "ben2@taskuscs.com", "role": "staff"}); ben2 = None
+        s, users = d1.call("GET", "/api/users"); ben = [u for u in users if u["email"] == "ben@taskuscs.com"][0]
+        s, r = d1.call("POST", "/api/clients", {"name": "Palm Trading N.V.", "type": "SME", "status": "active", "owner_id": ben["id"], "services": ["BTW Submission", "HR Support"]}); palm = r["id"]
+        s, r = d1.call("POST", "/api/clients", {"name": "Kasimex Start-up", "type": "Start-up", "status": "active", "services": ["Freelance Accounting"]}); kas = r["id"]
+        t = dt.datetime.now(ZoneInfo("America/Paramaribo")).date()
+        s, r = d1.call("POST", "/api/items", {"title": "No owner given", "due_date": t.isoformat(), "client_id": palm}); iid = r["id"]
+        s, it = d1.call("GET", "/api/items/%d" % iid); check("item with no owner goes to the client's account manager", it["owner_id"] == ben["id"])
+        s, r = d1.call("POST", "/api/items", {"title": "Internal thing", "due_date": t.isoformat()}); s, it = d1.call("GET", "/api/items/%d" % r["id"])
+        check("item with no client goes to whoever adds it", it["owner_id"] == 1)
+        s, r = d1.call("POST", "/api/items/%d/snooze" % iid, {"days": 3}); check("snooze moves the date", s == 200 and r["due_date"] == (t + dt.timedelta(days=3)).isoformat(), str(r))
+        s, r = d1.call("POST", "/api/items/%d/snooze" % iid, {"date": "2000-01-01"}); check("cannot snooze into the past", s == 400)
+        s, r = d1.call("POST", "/api/items/%d/snooze" % iid, {"days": 0}); check("bad snooze refused", s == 400)
+        s, lst = d1.call("GET", "/api/clients/%d/standard-deadlines" % palm); check("standard deadlines offered for the client's services only", [x["title"] for x in lst] == ["BTW return", "Payroll run", "Annual contract and leave review"], str(lst))
+        s, r = d1.call("POST", "/api/clients/%d/standard-deadlines" % palm, {"items": [{"title": "BTW return", "due_date": (t + dt.timedelta(days=10)).isoformat()}, {"title": "Payroll run", "due_date": (t + dt.timedelta(days=12)).isoformat()}]}); check("standard deadlines created", s == 200 and r["created"] == 2)
+        s, r = d1.call("POST", "/api/clients/%d/standard-deadlines" % palm, {"items": [{"title": "BTW return", "due_date": (t + dt.timedelta(days=10)).isoformat()}]}); check("creating them twice adds nothing", r["created"] == 0)
+        s, lst = d1.call("GET", "/api/clients/%d/standard-deadlines" % palm); check("already-created ones are marked", [x["exists"] for x in lst] == [True, True, False])
+        s, r = d1.call("POST", "/api/clients/%d/standard-deadlines" % palm, {"items": [{"title": "Hack", "due_date": t.isoformat()}]}); check("unknown standard deadline refused", s == 400)
+        s, r = d1.call("POST", "/api/clients/%d/standard-deadlines" % palm, {"items": [{"title": "Payroll run", "due_date": "garbage"}]}); check("bad date refused", s in (200, 400) and (s == 400 or r["created"] == 0))
+
+        print("\nQuick add and search")
+        def prev(text):
+            return d1.call("POST", "/api/quick-add", {"text": text, "preview": True})
+        s, r = prev("BTW Palm Trading every month on the 15th"); check("quick add understands client, repeat and day", s == 200 and r["kind"] == "deadline" and r["recurrence"] == "monthly" and r["client_name"] == "Palm Trading N.V." and r["due_date"].endswith("-15"), str(r))
+        s, r = prev("call Kasimex tomorrow 10:30"); check("quick add makes a meeting from a call with a time", r["kind"] == "meeting" and r["client_name"] == "Kasimex Start-up" and r["due_date"] == (t + dt.timedelta(days=1)).isoformat(), str(r))
+        s, r = prev("payroll end of month for Ben urgent"); check("quick add reads end of month, owner and urgency", r["kind"] == "deadline" and "high priority" in r["summary"] and "for Ben" in r["summary"], str(r))
+        s, r = prev("send invoice friday"); check("quick add understands a weekday", s == 200 and dt.date.fromisoformat(r["due_date"]).weekday() == 4 and dt.date.fromisoformat(r["due_date"]) > t, str(r))
+        s, r = prev("buy coffee"); check("no date means today, and it says so", r["date_guessed"] is True and r["due_date"] == t.isoformat())
+        s, r = prev("review 32/13/2026"); check("impossible date refused", s == 400)
+        s, r = prev("x" * 301); check("overlong line refused", s == 400)
+        s, r = prev("   "); check("empty line refused", s == 400)
+        s, r = d1.call("POST", "/api/quick-add", {"text": "+ follow up Kasimex 2027-03-01"}); check("quick add creates the item", s == 200 and r["kind"] == "task", str(r))
+        qid = r["id"]; s, it = d1.call("GET", "/api/items/%d" % qid); check("created with the right client and date", it["client_id"] == kas and it["due_date"] == "2027-03-01" and it["title"] == "Follow up", str(it))
+        s, r = d1.call("DELETE", "/api/items/%d" % qid); check("undo removes it", s == 200)
+        s, r = d1.call("POST", "/api/quick-add", {"text": "meeting Palm Trading 2027-03-02 14:00"}); mid = r["id"]; s, m = d1.call("GET", "/api/meetings/%d" % mid); check("quick-added meeting has the right time", m["start"] == "2027-03-02T14:00" and m["owner_id"] == ben["id"], str(m))
+        s, r = d1.call("POST", "/api/quick-add", {"text": "<script>alert(1)</script> tomorrow"}); check("script text is kept as plain text", s == 200)
+        s, r = d1.call("GET", "/api/search?q=palm"); check("search finds the client and its items", s == 200 and any(c["name"] == "Palm Trading N.V." for c in r["clients"]) and len(r["items"]) >= 1)
+        s, r = d1.call("GET", "/api/search?q=%25%25"); check("search treats % as text, not a wildcard", s == 200 and r["clients"] == [] and r["items"] == [])
+        s, r = d1.call("GET", "/api/search?q=a"); check("one-letter search returns nothing", r["clients"] == [])
+        s, r = d1.call("GET", "/api/search?q=%27%20OR%201%3D1%20--"); check("search is safe against SQL tricks", s == 200 and r["clients"] == [])
+        s, r = Client().call("GET", "/api/search?q=palm"); check("search needs a login", s == 401)
+
+        print("\nFiles and images")
+        s, r = d1.call("POST", "/api/files?entity=client&id=%d&name=logo.png" % palm, data=PNG); check("upload a PNG", s == 200, str(r)); fpng = r["id"]
+        s, r = d1.call("GET", "/api/files?entity=client&id=%d" % palm); check("file list shows it", s == 200 and len(r) == 1 and r[0]["name"] == "logo.png" and r[0]["kind"] == "image")
+        s, body = d1.call("GET", "/api/files/%d/view" % fpng, raw=True); h = d1.last_headers
+        check("image comes back unchanged with safe headers", body == PNG and h.get("Content-Type") == "image/png" and "sandbox" in h.get("Content-Security-Policy", "") and h.get("X-Content-Type-Options") == "nosniff" and h.get("Content-Disposition", "").startswith("inline"))
+        s, body = d1.call("GET", "/api/files/%d/download" % fpng, raw=True); check("download forces a save", d1.last_headers.get("Content-Disposition", "").startswith("attachment"))
+        s, r = Client().call("GET", "/api/files/%d/download" % fpng, raw=True); check("download needs a login", s == 401)
+        bad = [("fake.png", b"<html><script>alert(1)</script></html>"), ("page.html", b"<html></html>"), ("pic.svg", b"<svg onload=alert(1)></svg>"),
+               ("run.exe", b"MZ\x90\x00"), ("script.js", b"alert(1)"), ("noext", b"hello"), ("empty.txt", b""), ("fake.pdf", b"not a pdf"),
+               ("bin.txt", b"hello\x00world"), ("fake.docx", make_docx(False)), ("zip.docx", b"PK\x03\x04junk"), ("macro.docm", make_docx(True)), ("evil.png.exe", PNG)]
+        for name, data in bad:
+            s, r = d1.call("POST", "/api/files?entity=client&id=%d&name=%s" % (palm, urllib.parse.quote(name)), data=data if data else b""); check("refused: " + name, s == 400, "%s %s" % (s, str(r)[:80]))
+        s, r = d1.call("POST", "/api/files?entity=client&id=%d&name=notes.pdf" % palm, data=b"%PDF-1.4\n%fake\n"); check("upload a PDF", s == 200)
+        s, r = d1.call("POST", "/api/files?entity=client&id=%d&name=letter.docx" % palm, data=make_docx(True)); check("upload a Word file", s == 200)
+        s, r = d1.call("POST", "/api/files?entity=client&id=%d&name=%s" % (palm, urllib.parse.quote("../../etc/passwd.txt")), data=b"hello"); check("path in the file name is stripped", s == 200)
+        s, lst = d1.call("GET", "/api/files?entity=client&id=%d" % palm); check("stored name is clean", any(f["name"] == "passwd.txt" for f in lst))
+        stored = os.listdir(os.path.join(tmp, "uploads")); check("files are stored under random names", all(re.fullmatch(r"[0-9a-f]{32}\.bin", f) for f in stored) and len(stored) == 4, str(stored))
+        s, r = d1.call("POST", "/api/files?entity=client&id=9999&name=a.txt", data=b"hello"); check("upload to missing client refused", s == 404)
+        s, r = d1.call("POST", "/api/files?entity=user&id=1&name=a.txt", data=b"hello"); check("upload to a wrong kind of parent refused", s == 400)
+        s, r = d1.call("POST", "/api/files?entity=client&id=%d&name=big.txt" % palm, data=b"a" * (11 * 1024 * 1024)); check("file over 10 MB refused", s == 413)
+        s, r = d1.call("POST", "/api/files?entity=client&id=%d&name=a.txt" % palm, data=b"hello", hub=False); check("upload without the header refused", s == 403)
+        s, r = d1.call("POST", "/api/files?entity=client&id=%d&name=half.txt" % palm, data=b"a" * 700_000); check("storage quota: first big file fits", s == 200, str(r))
+        s, r = d1.call("POST", "/api/files?entity=client&id=%d&name=half2.txt" % palm, data=b"a" * 700_000); check("storage quota: second one is refused", s == 400 and "full" in r["error"], str(r))
+        s, r = d1.call("PUT", "/api/files/%d" % fpng, {"name": "logo.exe"}); check("rename cannot change the file type", s == 400)
+        s, r = d1.call("PUT", "/api/files/%d" % fpng, {"name": "Palm logo.png"}); check("rename keeps the type", s == 200)
+        # items and meetings
+        s, r = d1.call("POST", "/api/files?entity=item&id=%d&name=work.txt" % iid, data=b"hello"); fitem = r["id"]
+        s, r = d1.call("POST", "/api/files?entity=meeting&id=%d&name=agenda.txt" % mid, data=b"hello"); check("files on items and meetings", s == 200)
+        before = len(os.listdir(os.path.join(tmp, "uploads")))
+        s, r = d1.call("DELETE", "/api/items/%d" % iid); after = len(os.listdir(os.path.join(tmp, "uploads"))); check("deleting an item deletes its files from disk", s == 200 and after == before - 1)
+        s, r = d1.call("DELETE", "/api/files/%d" % fpng); s2, body = d1.call("GET", "/api/files/%d/download" % fpng, raw=True); check("deleted file is gone", s == 200 and s2 == 404)
+
+        print("\nClient portal files")
+        s, r = d1.call("POST", "/api/clients/%d/portal-user" % palm, {"name": "Pia Palm", "email": "pia@palm.test"}); pia_pw = r["temp_password"]
+        s, r = d1.call("POST", "/api/clients/%d/portal-user" % kas, {"name": "Kas Kasimex", "email": "kas@kasimex.test"}); kas_pw = r["temp_password"]
+        pia, s, r = login("pia@palm.test", pia_pw, "30.0.0.1"); pia.call("POST", "/api/password", {"old": pia_pw, "new": "Pia-own-pass-2026"})
+        kasu, s, r = login("kas@kasimex.test", kas_pw, "30.0.0.2"); kasu.call("POST", "/api/password", {"old": kas_pw, "new": "Kas-own-pass-2026"})
+        s, lst = d1.call("GET", "/api/files?entity=client&id=%d" % palm); pdf = [f for f in lst if f["name"] == "notes.pdf"][0]["id"]; docx = [f for f in lst if f["name"] == "letter.docx"][0]["id"]
+        s, r = pia.call("GET", "/api/files/%d/download" % pdf, raw=True); check("client cannot open a file that is not shared", s == 404)
+        s, r = d1.call("PUT", "/api/files/%d" % pdf, {"shared": True}); check("staff shares a file", s == 200)
+        s, body = pia.call("GET", "/api/files/%d/download" % pdf, raw=True); check("client can open a shared file", s == 200 and body.startswith(b"%PDF"))
+        s, r = kasu.call("GET", "/api/files/%d/download" % pdf, raw=True); check("another client cannot open it", s == 404)
+        s, r = pia.call("GET", "/api/files/%d/download" % docx, raw=True); check("unshared file stays hidden from the client", s == 404)
+        s, p = pia.call("GET", "/api/portal"); check("portal lists only shared files", [f["name"] for f in p["files"]] == ["notes.pdf"], str(p.get("files")))
+        s, r = pia.call("POST", "/api/files?entity=client&id=%d&name=a.txt" % palm, data=b"hello"); check("client cannot use the staff upload", s == 403)
+        s, r = pia.call("GET", "/api/files?entity=client&id=%d" % palm); check("client cannot list files the staff way", s == 403)
+        s, r = pia.call("DELETE", "/api/files/%d" % pdf); check("client cannot delete a staff file", s == 403)
+        s, r = pia.call("POST", "/api/portal/files?name=invoice.pdf", data=b"%PDF-1.4\nmine"); check("client sends a file", s == 200); mine = r["id"]
+        s, r = pia.call("POST", "/api/portal/files?name=virus.exe", data=b"MZ"); check("client cannot send a risky file", s == 400)
+        s, lst = d1.call("GET", "/api/files?entity=client&id=%d" % palm); mf = [f for f in lst if f["id"] == mine][0]; check("staff sees it marked as from the client", mf["uploaded_by_client"] and mf["shared"] == 1)
+        s, n = d1.call("GET", "/api/notifications"); s2, n2 = Client().call("GET", "/api/me")
+        con2 = sqlite3.connect(dbp); cnt = con2.execute("SELECT COUNT(*) FROM notifications WHERE message LIKE '%sent a file%'").fetchone()[0]; con2.close(); check("account manager is told about the file", cnt == 1)
+        s, r = kasu.call("DELETE", "/api/portal/files/%d" % mine); check("another client cannot delete it", s == 404)
+        s, r = pia.call("DELETE", "/api/portal/files/%d" % mine); check("client removes their own file", s == 200)
+        s, r = d1.call("POST", "/api/files?entity=meeting&id=%d&name=shared.txt" % mid, data=b"hello"); fm = r["id"]; d1.call("PUT", "/api/files/%d" % fm, {"shared": True})
+        s, r = pia.call("GET", "/api/files/%d/download" % fm, raw=True); check("file on an unshared meeting stays hidden from the client", s == 404)
+
+        print("\nReports, backup and weekly summary")
+        s, r = d1.call("POST", "/api/items", {"title": "On time one", "due_date": t.isoformat(), "client_id": kas}); a1 = r["id"]
+        s, r = d1.call("POST", "/api/items", {"title": "Late one", "due_date": (t - dt.timedelta(days=3)).isoformat(), "client_id": kas}); a2 = r["id"]
+        d1.call("POST", "/api/items/%d/complete" % a1); d1.call("POST", "/api/items/%d/complete" % a2)
+        s, rep = d1.call("GET", "/api/reports?months=3"); sm_ = rep["summary"]
+        check("report counts finished work and on-time share", s == 200 and sm_["done"] >= 2 and sm_["on_time_pct"] is not None and 0 <= sm_["on_time_pct"] <= 99)
+        kr = [c for c in rep["clients"] if c["name"] == "Kasimex Start-up"][0]; check("client row has the on-time maths", kr["done"] == 2 and kr["on_time_pct"] == 50, str(kr))
+        check("report has all sections", all(k in rep for k in ("by_month", "people", "clients", "services", "posts", "summary")) and len(rep["by_month"]) == 3)
+        s, r = d1.call("GET", "/api/reports?months=999"); check("report period is capped", s == 200 and len(r["by_month"]) == 24)
+        s, r = sm.call("GET", "/api/reports"); s2, r2 = login("sam@taskuscs.com", "Sam-own-pass-2026", "8.8.8.8")[1:]; 
+        s, r = pia.call("GET", "/api/reports"); check("client cannot read reports", s == 403)
+        s, r = d1.call("POST", "/api/backup/prepare", {"password": "wrong"}); check("backup needs the right password", s == 400)
+        s, r = d1.call("POST", "/api/backup/prepare", {"password": PW}); check("backup link made", s == 200 and r["url"].startswith("/api/backup/"))
+        url = r["url"]
+        s, z = sm.call("GET", url, raw=True); check("another person cannot use the backup link", s in (401, 404))
+        s, z = d1.call("GET", url, raw=True); names = zipfile.ZipFile(io.BytesIO(z)).namelist() if s == 200 else []
+        check("backup zip holds the database and the uploaded files", "taskus-hub.db" in names and any(n.startswith("files/") for n in names) and "READ-ME.txt" in names, str(names)[:200])
+        s, z = d1.call("GET", url, raw=True); check("backup link works only once", s == 404)
+        S.DB_PATH = dbp
+        c3 = S.db(); text = S.build_weekly(c3, dt.date.today()); c3.close()
+        check("weekly summary lists overdue, due this week and meetings", "OVERDUE" in text and "DUE THIS WEEK" in text and "MEETINGS THIS WEEK" in text)
+    finally:
+        srv.terminate()
+        try:
+            srv.wait(5)
+        except Exception:
+            srv.kill()
+        shutil.rmtree(tmp, ignore_errors=True)
+        BASE = old_base
+
 
 
 if __name__ == "__main__":

@@ -27,6 +27,13 @@ REQUIRE_2FA = os.environ.get("HUB_REQUIRE_2FA", "1").strip().lower() not in ("0"
 # Web address used in password-reset emails, for example https://hub.taskuscs.com
 PUBLIC_URL = os.environ.get("HUB_PUBLIC_URL", "").strip().rstrip("/")
 RESET_MINUTES = 30
+# Behind Render's load balancer every request comes from the balancer, so the real visitor address is in X-Forwarded-For.
+TRUST_PROXY = os.environ.get("HUB_TRUST_PROXY", "1" if os.environ.get("RENDER") else "0").strip().lower() in ("1", "true", "yes", "on")
+IDLE_MINUTES_TEAM = int(os.environ.get("HUB_IDLE_MINUTES", "480") or 480)
+IDLE_MINUTES_CLIENT = 120
+SESSION_DAYS = 7
+MAX_UPLOAD = 10 * 1024 * 1024  # 10 MB per file
+UPLOAD_QUOTA = int(os.environ.get("HUB_UPLOAD_QUOTA_MB", "700")) * 1024 * 1024  # all files together (the Render disk is 1 GB)
 try:
     import segno  # optional: draws the QR code for authenticator apps
 except Exception:
@@ -154,6 +161,13 @@ CREATE TABLE IF NOT EXISTS alert_log(
   status TEXT, error TEXT DEFAULT '', created TEXT);
 CREATE TABLE IF NOT EXISTS activity(id INTEGER PRIMARY KEY, user_id INTEGER, text TEXT, created TEXT);
 CREATE TABLE IF NOT EXISTS kv(k TEXT PRIMARY KEY, v TEXT);
+CREATE TABLE IF NOT EXISTS login_log(
+  id INTEGER PRIMARY KEY, user_id INTEGER, email TEXT, ip TEXT, agent TEXT, result TEXT, created TEXT);
+CREATE INDEX IF NOT EXISTS idx_login_log_created ON login_log(created);
+CREATE TABLE IF NOT EXISTS files(
+  id INTEGER PRIMARY KEY, entity TEXT NOT NULL, entity_id INTEGER NOT NULL, name TEXT NOT NULL, mime TEXT NOT NULL,
+  size INTEGER NOT NULL, sha256 TEXT, stored TEXT NOT NULL, shared INTEGER DEFAULT 0, uploaded_by INTEGER, created TEXT);
+CREATE INDEX IF NOT EXISTS idx_files_entity ON files(entity, entity_id);
 CREATE TABLE IF NOT EXISTS pw_resets(token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL, expires TEXT NOT NULL, used INTEGER DEFAULT 0, created TEXT);
 CREATE TABLE IF NOT EXISTS login_challenges(token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL, expires TEXT NOT NULL, attempts INTEGER DEFAULT 0);
 CREATE INDEX IF NOT EXISTS idx_items_due ON items(due_date, status);
@@ -191,6 +205,8 @@ def init_db():
     for col, decl in USER_COLUMNS_ADDED:  # upgrade an existing database in place, keeping all data
         if col not in have:
             c.execute("ALTER TABLE users ADD COLUMN %s %s" % (col, decl))
+    if "last_seen" not in {r["name"] for r in c.execute("PRAGMA table_info(sessions)").fetchall()}:
+        c.execute("ALTER TABLE sessions ADD COLUMN last_seen TEXT")
     c.commit()
     c.close()
 
@@ -288,29 +304,80 @@ def needs_2fa_setup(u):
     return bool(REQUIRE_2FA and u["role"] in ("director", "staff") and not u.get("totp_enabled"))
 
 
-_login_fails = {}
-_login_lock = threading.Lock()
+_rl = {}
+_rl_lock = threading.Lock()
 
 
-def login_blocked(key):
-    with _login_lock:
-        cnt, first = _login_fails.get(key, (0, 0))
-        if cnt >= 5 and time.time() - first < 600:
-            return True
-        if time.time() - first >= 600:
-            _login_fails.pop(key, None)
-        return False
+def rl_blocked(key, limit, window):
+    """True when `key` has been hit `limit` or more times within the last `window` seconds."""
+    with _rl_lock:
+        cnt, first = _rl.get(key, (0, 0))
+        if cnt and time.time() - first >= window:
+            _rl.pop(key, None)
+            return False
+        return cnt >= limit
 
 
-def login_fail(key):
-    with _login_lock:
-        cnt, first = _login_fails.get(key, (0, time.time()))
-        _login_fails[key] = (cnt + 1, first)
+def rl_hit(key, window=600):
+    with _rl_lock:
+        now = time.time()
+        cnt, first = _rl.get(key, (0, now))
+        if now - first >= window:
+            cnt, first = 0, now
+        _rl[key] = (cnt + 1, first)
+        if len(_rl) > 20000:  # keep memory small if someone floods with made-up keys
+            for k in [k for k, (n, f) in _rl.items() if now - f > 900][:10000]:
+                _rl.pop(k, None)
+        return cnt + 1
 
 
-def login_ok(key):
-    with _login_lock:
-        _login_fails.pop(key, None)
+def rl_clear(key):
+    with _rl_lock:
+        _rl.pop(key, None)
+
+
+# Login attempts: 5 wrong tries per visitor+email per 10 minutes, and 30 per email from anywhere per 15 minutes.
+def login_blocked(ip, email):
+    return rl_blocked("login|%s|%s" % (ip, email), 5, 600) or rl_blocked("acct|" + email, 30, 900)
+
+
+def login_fail(ip, email):
+    rl_hit("login|%s|%s" % (ip, email), 600)
+    return rl_hit("acct|" + email, 900)
+
+
+def login_ok(ip, email):
+    rl_clear("login|%s|%s" % (ip, email))
+
+
+import ipaddress
+
+
+def client_ip(handler):
+    ip = handler.client_address[0]
+    if TRUST_PROXY:
+        xff = (handler.headers.get("X-Forwarded-For") or "").split(",")[0].strip()
+        try:
+            ip = str(ipaddress.ip_address(xff))
+        except ValueError:
+            pass
+    return ip
+
+
+WEAK_BASES = {"password", "passw0rd", "welcome", "letmein", "qwerty", "qwertyuiop", "taskus", "taskuscs", "taskushub", "admin",
+              "administrator", "suriname", "paramaribo", "changeme", "iloveyou", "abcdefgh"}
+
+
+def check_new_password(pw, email=""):
+    if len(pw) < 10:
+        raise ApiError(400, "New password must be at least 10 characters")
+    if len(pw) > 200:
+        raise ApiError(400, "That password is too long")
+    base = re.sub(r"[^a-z]", "", pw.lower())
+    local = (email or "").split("@")[0].lower()
+    if (base in WEAK_BASES or (local and base == re.sub(r"[^a-z]", "", local)) or len(set(pw)) < 5
+            or re.fullmatch(r"[0-9]+", pw) or pw.lower() == (email or "").lower()):
+        raise ApiError(400, "That password is too easy to guess. Use three or four unrelated words, or a longer phrase.")
 
 
 # ---------------------------------------------------------------- validation helpers
@@ -598,6 +665,21 @@ def run_alerts():
                                   "#/social", False, "post:%d:%s:late:%s" % (p["id"], p["scheduled_date"], today.isoformat()))
         c.commit()
 
+        # Monday: week-ahead report for the directors. The 1st of the month: backup reminder.
+        wk_key = "weekly:" + today.isoformat()
+        nl = now_local()
+        if today.weekday() == 0 and nl.hour >= int(CONFIG["digest_hour"]) and nl.hour < 18 and not one(c, "SELECT 1 FROM kv WHERE k=?", (wk_key,)):
+            c.execute("INSERT INTO kv(k,v) VALUES(?,?)", (wk_key, utcnow_s()))
+            c.commit()
+            text = build_weekly(c, today)
+            for d in rows(c, "SELECT * FROM users WHERE role='director' AND active=1 AND notify_email=1"):
+                send_email(c, d, "TaskUs Hub - the week ahead, %s" % today.strftime("%d %b"), text)
+            c.commit()
+        if today.day == 1:
+            for d in directors:
+                created += notify(c, d, "request", "Monthly reminder: download a full backup in Settings (Download full backup).", "#/settings", False, "backup-reminder:" + today.strftime("%Y-%m"))
+            c.commit()
+
         # daily digest
         n = now_local()
         due_t = n.replace(hour=int(CONFIG["digest_hour"]), minute=int(CONFIG["digest_minute"]), second=0, microsecond=0)
@@ -665,6 +747,27 @@ def build_digest(c, u, today):
         L += ["- %s: %s%s" % (fmt_d(o["due_date"]), o["title"], " - " + o["cn"] if o["cn"] else "") for o in soon]
         L.append("")
     L.append("TaskUs. On the record. On time.")
+    return "\n".join(L)
+
+
+def build_weekly(c, today):
+    t0, t7 = today.isoformat(), (today + dt.timedelta(days=7)).isoformat()
+    since = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=7)).strftime("%Y-%m-%d %H:%M:%S")
+    over = rows(c, """SELECT i.title,i.due_date,cl.name cn,u.name un FROM items i LEFT JOIN clients cl ON cl.id=i.client_id
+                      LEFT JOIN users u ON u.id=i.owner_id WHERE i.status!='done' AND i.due_date<? ORDER BY i.due_date LIMIT 25""", (t0,))
+    week = rows(c, """SELECT i.title,i.due_date,cl.name cn,u.name un FROM items i LEFT JOIN clients cl ON cl.id=i.client_id
+                      LEFT JOIN users u ON u.id=i.owner_id WHERE i.status!='done' AND i.due_date>=? AND i.due_date<=? ORDER BY i.due_date LIMIT 40""", (t0, t7))
+    meets = rows(c, """SELECT m.title,m.start,cl.name cn FROM meetings m LEFT JOIN clients cl ON cl.id=m.client_id
+                       WHERE m.status='scheduled' AND substr(m.start,1,10)>=? AND substr(m.start,1,10)<=? ORDER BY m.start""", (t0, t7))
+    done = one(c, "SELECT COUNT(*) n FROM items WHERE status='done' AND completed_at>=?", (since,))["n"]
+    L = ["TaskUs Hub - the week ahead (%s)" % today.strftime("%A %d %B"), "", "Finished in the last 7 days: %d" % done, ""]
+    L.append("OVERDUE (%d)" % len(over))
+    L += ["- %s%s - %s (was due %s)" % (o["title"], " - " + o["cn"] if o["cn"] else "", o["un"] or "unassigned", fmt_d(o["due_date"])) for o in over] or ["- Nothing overdue."]
+    L += ["", "DUE THIS WEEK (%d)" % len(week)]
+    L += ["- %s: %s%s - %s" % (fmt_d(o["due_date"]), o["title"], " - " + o["cn"] if o["cn"] else "", o["un"] or "unassigned") for o in week] or ["- Nothing due."]
+    L += ["", "MEETINGS THIS WEEK (%d)" % len(meets)]
+    L += ["- %s %s%s" % (dt.datetime.fromisoformat(m["start"]).strftime("%a %H:%M"), m["title"], " - " + m["cn"] if m["cn"] else "") for m in meets] or ["- No meetings."]
+    L += ["", "TaskUs. On the record. On time."]
     return "\n".join(L)
 
 
@@ -746,6 +849,8 @@ def route(method, pattern, roles=("director", "staff")):
 
 
 class Ctx:
+    raw = b""
+
     def __init__(self, c, user, body, query, handler):
         self.c, self.user, self.body, self.query, self.handler = c, user, body, query, handler
 
@@ -784,11 +889,43 @@ def public_user(u):
     return d
 
 
+def log_login(ctx, uid, email, ip, result):
+    ctx.c.execute("INSERT INTO login_log(user_id,email,ip,agent,result,created) VALUES(?,?,?,?,?,?)",
+                  (uid, email[:120], ip, (ctx.handler.headers.get("User-Agent") or "")[:160], result, utcnow_s()))
+    ctx.c.execute("DELETE FROM login_log WHERE id < (SELECT MAX(id) FROM login_log) - 5000")
+
+
+_mail_throttle = {}
+
+
+def security_mail(uid, subject, body, once_per=0):
+    """Emails the account owner about a security event (background thread, never blocks or fails the request)."""
+    if once_per:
+        now = time.time()
+        if now - _mail_throttle.get((uid, subject), 0) < once_per:
+            return
+        _mail_throttle[(uid, subject)] = now
+
+    def work():
+        c = db()
+        try:
+            u = one(c, "SELECT * FROM users WHERE id=? AND active=1", (uid,))
+            if u:
+                send_email(c, u, subject, "Hello %s,\n\n%s\n\nTaskUs Hub security notice" % (u["name"].split(" ")[0], body),
+                           log_body=body[:300])
+                c.commit()
+        except Exception as e:
+            print("Security mail error:", repr(e))
+        finally:
+            c.close()
+    threading.Thread(target=work, daemon=True).start()
+
+
 def start_session(ctx, u):
     token = secrets.token_urlsafe(32)
-    exp = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=14)).strftime("%Y-%m-%d %H:%M:%S")
+    exp = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=SESSION_DAYS)).strftime("%Y-%m-%d %H:%M:%S")
     ctx.c.execute("DELETE FROM sessions WHERE expires < ?", (utcnow_s(),))
-    ctx.c.execute("INSERT INTO sessions(token_hash,user_id,expires) VALUES(?,?,?)", (tok_hash(token), u["id"], exp))
+    ctx.c.execute("INSERT INTO sessions(token_hash,user_id,expires,last_seen) VALUES(?,?,?,?)", (tok_hash(token), u["id"], exp, utcnow_s()))
     ctx.handler.set_cookie = token
     return {"user": public_user(u)}
 
@@ -802,13 +939,20 @@ def utc_in(minutes):
 def r_login(ctx):
     email = EM(ctx.body, "email", True)
     pw = str(ctx.body.get("password", ""))
-    ip = ctx.handler.client_address[0]
-    key = ip + "|" + email
-    if login_blocked(key):
+    ip = client_ip(ctx.handler)
+    if login_blocked(ip, email):
         raise ApiError(429, "Too many attempts. Please wait 10 minutes and try again.")
     u = one(ctx.c, "SELECT * FROM users WHERE email=? AND active=1", (email,))
+    if not u:
+        hash_pw(pw, "00" * 16)  # same work for unknown emails, so response time does not reveal which emails have a login
     if not u or not check_pw(pw, u["pw_hash"], u["pw_salt"]):
-        login_fail(key)
+        n = login_fail(ip, email)
+        log_login(ctx, u["id"] if u else None, email, ip, "wrong password" if u else "unknown email")
+        ctx.c.commit()
+        if u and n == 5:
+            security_mail(u["id"], "Failed logins on your TaskUs Hub account",
+                          "There were 5 wrong password attempts on your TaskUs Hub login. If this was you, no action is needed. "
+                          "If not, change your password now in Settings. The attempts came from %s." % ip, once_per=3600)
         raise ApiError(401, "Email or password is not correct")
     if u.get("totp_enabled"):
         # Password is right; now ask for the code from the authenticator app (or a backup code).
@@ -816,7 +960,8 @@ def r_login(ctx):
         ctx.c.execute("DELETE FROM login_challenges WHERE expires < ? OR user_id=?", (utcnow_s(), u["id"]))
         ctx.c.execute("INSERT INTO login_challenges(token_hash,user_id,expires) VALUES(?,?,?)", (tok_hash(ch), u["id"], utc_in(5)))
         return {"two_step": True, "challenge": ch}
-    login_ok(key)
+    login_ok(ip, email)
+    log_login(ctx, u["id"], email, ip, "ok")
     return start_session(ctx, u)
 
 
@@ -830,8 +975,8 @@ def r_login_verify(ctx):
     u = one(ctx.c, "SELECT * FROM users WHERE id=? AND active=1", (row["user_id"],))
     if not u or not u.get("totp_enabled"):
         raise ApiError(401, "Your login has timed out. Please log in again.")
-    key = ctx.handler.client_address[0] + "|" + u["email"]
-    if login_blocked(key) or row["attempts"] >= 5:
+    ip = client_ip(ctx.handler)
+    if login_blocked(ip, u["email"]) or row["attempts"] >= 5:
         ctx.c.execute("DELETE FROM login_challenges WHERE token_hash=?", (row["token_hash"],))
         ctx.c.commit()
         raise ApiError(429, "Too many attempts. Please wait 10 minutes and try again.")
@@ -840,13 +985,18 @@ def r_login_verify(ctx):
         ctx.c.execute("UPDATE users SET totp_last=? WHERE id=?", (step, u["id"]))
     elif not use_backup_code(ctx.c, u, code):
         ctx.c.execute("UPDATE login_challenges SET attempts=attempts+1 WHERE token_hash=?", (row["token_hash"],))
+        login_fail(ip, u["email"])
+        log_login(ctx, u["id"], u["email"], ip, "wrong code")
         ctx.c.commit()
-        login_fail(key)
         raise ApiError(401, "That code is not correct. Check the newest code in your authenticator app.")
     else:
         log_act(ctx.c, u["id"], "Logged in with a backup code")
+        security_mail(u["id"], "A backup code was used on your TaskUs Hub account",
+                      "Someone logged in with one of your backup codes from %s. If that was you, no action is needed. "
+                      "If not, change your password in Settings and make new backup codes." % ip)
     ctx.c.execute("DELETE FROM login_challenges WHERE token_hash=?", (row["token_hash"],))
-    login_ok(key)
+    login_ok(ip, u["email"])
+    log_login(ctx, u["id"], u["email"], ip, "ok (two-step)")
     return start_session(ctx, one(ctx.c, "SELECT * FROM users WHERE id=?", (u["id"],)))
 
 
@@ -875,11 +1025,12 @@ def _send_reset_email(uid, link):
 @route("POST", r"/api/password/forgot", roles=None)
 def r_pw_forgot(ctx):
     email = EM(ctx.body, "email", True)
-    ip = ctx.handler.client_address[0]
-    for key in ("forgot|" + ip, "forgot|" + email):
-        if login_blocked(key):
+    ip = client_ip(ctx.handler)
+    for key, limit, window in (("forgot|ip|" + ip, 10, 600), ("forgot|mail|" + email, 3, 600), ("forgot|all", 60, 3600)):
+        if rl_blocked(key, limit, window):
             raise ApiError(429, "Too many requests. Please wait 10 minutes and try again.")
-        login_fail(key)  # counts requests: at most 5 per 10 minutes
+    for key, window in (("forgot|ip|" + ip, 600), ("forgot|mail|" + email, 600), ("forgot|all", 3600)):
+        rl_hit(key, window)
     u = one(ctx.c, "SELECT * FROM users WHERE email=? AND active=1", (email,))
     if u:
         token = secrets.token_urlsafe(32)
@@ -904,11 +1055,12 @@ def r_pw_reset(ctx):
     u = one(ctx.c, "SELECT * FROM users WHERE id=? AND active=1", (row["user_id"],))
     if not u:
         raise ApiError(400, "This reset link has expired or was already used. Please ask for a new one.")
-    if len(new) < 10:
-        raise ApiError(400, "New password must be at least 10 characters")
+    check_new_password(new, u["email"])
     h, s = hash_pw(new)
     ctx.c.execute("UPDATE users SET pw_hash=?, pw_salt=?, must_change=0 WHERE id=?", (h, s, u["id"]))
     ctx.c.execute("UPDATE pw_resets SET used=1 WHERE user_id=?", (u["id"],))
+    security_mail(u["id"], "Your TaskUs Hub password was reset",
+                  "Your password was reset with an emailed link. If this was not you, ask a director to reset your password at once.")
     ctx.c.execute("DELETE FROM sessions WHERE user_id=?", (u["id"],))
     ctx.c.execute("DELETE FROM login_challenges WHERE user_id=?", (u["id"],))
     log_act(ctx.c, u["id"], "Reset password with an emailed link")
@@ -950,6 +1102,7 @@ def r_2fa_enable(ctx):
     keep = tok_hash(ctx.handler.get_cookie() or "")
     ctx.c.execute("DELETE FROM sessions WHERE user_id=? AND token_hash!=?", (u["id"], keep))
     log_act(ctx.c, u["id"], "Turned on two-step verification")
+    security_mail(u["id"], "Two-step verification was turned on", "Two-step verification was turned on for your TaskUs Hub login. If this was not you, tell a director.")
     return {"ok": True, "backup_codes": plain}
 
 
@@ -975,6 +1128,7 @@ def r_2fa_disable(ctx):
         raise ApiError(400, "Your password is not correct")
     ctx.c.execute("UPDATE users SET totp_secret='', totp_pending='', totp_enabled=0, totp_last=0, backup_codes='[]' WHERE id=?", (u["id"],))
     log_act(ctx.c, u["id"], "Turned off two-step verification")
+    security_mail(u["id"], "Two-step verification was turned off", "Two-step verification was turned off for your TaskUs Hub login. If this was not you, change your password now.")
     return {"ok": True}
 
 
@@ -1005,12 +1159,13 @@ def r_password(ctx):
     old, new = str(ctx.body.get("old", "")), str(ctx.body.get("new", ""))
     if not check_pw(old, ctx.user["pw_hash"], ctx.user["pw_salt"]):
         raise ApiError(400, "Your current password is not correct")
-    if len(new) < 10:
-        raise ApiError(400, "New password must be at least 10 characters")
+    check_new_password(new, ctx.user["email"])
     if new == old:
         raise ApiError(400, "Please choose a different password")
     h, s = hash_pw(new)
     ctx.c.execute("UPDATE users SET pw_hash=?, pw_salt=?, must_change=0 WHERE id=?", (h, s, ctx.user["id"]))
+    security_mail(ctx.user["id"], "Your TaskUs Hub password was changed",
+                  "Your password was just changed. If this was not you, ask a director to reset your password at once.")
     keep = tok_hash(ctx.handler.get_cookie() or "")
     ctx.c.execute("DELETE FROM sessions WHERE user_id=? AND token_hash!=?", (ctx.user["id"], keep))
     return {"ok": True}
@@ -1187,6 +1342,17 @@ def item_fields(ctx):
             "recurrence": rec, "notes": S(b, "notes", 4000), "shared": B(b, "shared")}
 
 
+def default_owner(ctx, owner_id, client_id):
+    """Nothing is left without an owner, so every reminder reaches someone: the client's account manager, else whoever adds it."""
+    if owner_id:
+        return owner_id
+    if client_id:
+        cl = one(ctx.c, "SELECT owner_id FROM clients WHERE id=?", (client_id,))
+        if cl and cl["owner_id"]:
+            return cl["owner_id"]
+    return ctx.user["id"]
+
+
 ITEM_SQL = """SELECT i.*, c.name AS client_name, u.name AS owner_name FROM items i
               LEFT JOIN clients c ON c.id=i.client_id LEFT JOIN users u ON u.id=i.owner_id"""
 
@@ -1228,6 +1394,7 @@ def r_item(ctx, id):
 @route("POST", r"/api/items")
 def r_item_new(ctx):
     f = item_fields(ctx)
+    f["owner_id"] = default_owner(ctx, f["owner_id"], f["client_id"])
     anchor = dt.date.fromisoformat(f["due_date"]).day
     cur = ctx.c.execute("""INSERT INTO items(client_id,title,kind,service,due_date,status,priority,owner_id,recurrence,anchor_day,
                            notes,shared,source,created,created_by)
@@ -1303,6 +1470,7 @@ def r_item_del(ctx, id):
     it = one(ctx.c, "SELECT title FROM items WHERE id=?", (id,))
     if not it:
         raise ApiError(404, "Not found")
+    remove_files_for(ctx.c, "item", id)
     ctx.c.execute("DELETE FROM items WHERE id=?", (id,))
     log_act(ctx.c, ctx.user["id"], "Deleted item: " + it["title"])
     return {"ok": True}
@@ -1370,6 +1538,7 @@ def r_meeting(ctx, id):
 @route("POST", r"/api/meetings")
 def r_meeting_new(ctx):
     f = meeting_fields(ctx)
+    f["owner_id"] = default_owner(ctx, f["owner_id"], f["client_id"])
     cur = ctx.c.execute("""INSERT INTO meetings(client_id,title,start,duration_min,location,attendee_ids,external_attendees,
                            agenda,notes,owner_id,shared,status,created)
                            VALUES(:client_id,:title,:start,:duration_min,:location,:attendee_ids,:external_attendees,
@@ -1400,6 +1569,7 @@ def r_meeting_del(ctx, id):
     m = one(ctx.c, "SELECT title FROM meetings WHERE id=?", (id,))
     if not m:
         raise ApiError(404, "Meeting not found")
+    remove_files_for(ctx.c, "meeting", id)
     ctx.c.execute("DELETE FROM meetings WHERE id=?", (id,))
     ctx.c.execute("UPDATE items SET meeting_id=NULL WHERE meeting_id=?", (id,))
     log_act(ctx.c, ctx.user["id"], "Deleted meeting: " + m["title"])
@@ -1598,6 +1768,7 @@ def r_user_reset(ctx, id):
     ctx.c.execute("UPDATE users SET pw_hash=?, pw_salt=?, must_change=1 WHERE id=?", (h, s, id))
     ctx.c.execute("DELETE FROM sessions WHERE user_id=?", (id,))
     log_act(ctx.c, ctx.user["id"], "Reset password for " + u["email"])
+    security_mail(u["id"], "Your TaskUs Hub password was reset by a director", "%s reset your password. Ask them for the temporary password and choose your own at your next login." % ctx.user["name"])
     return {"email": u["email"], "temp_password": pw}
 
 
@@ -1611,6 +1782,7 @@ def r_user_reset_2fa(ctx, id):
     ctx.c.execute("DELETE FROM sessions WHERE user_id=?", (id,))
     ctx.c.execute("DELETE FROM login_challenges WHERE user_id=?", (id,))
     log_act(ctx.c, ctx.user["id"], "Switched off two-step verification for " + u["email"])
+    security_mail(u["id"], "Two-step verification was reset by a director", "%s reset the two-step verification on your TaskUs Hub login. You will set it up again at your next login." % ctx.user["name"])
     return {"ok": True}
 
 
@@ -1623,6 +1795,21 @@ def masked_config():
         c["whatsapp"]["access_token"] = "********"
     c.pop("secure_cookies", None)
     return c
+
+
+@route("GET", r"/api/login-log")
+def r_login_log(ctx):
+    need_director(ctx)
+    return rows(ctx.c, """SELECT l.id,l.email,l.ip,l.agent,l.result,l.created,u.name FROM login_log l
+                          LEFT JOIN users u ON u.id=l.user_id ORDER BY l.id DESC LIMIT 100""")
+
+
+@route("POST", r"/api/sessions/revoke-others", roles=ANY_ROLE)
+def r_revoke_others(ctx):
+    keep = tok_hash(ctx.handler.get_cookie() or "")
+    n = ctx.c.execute("DELETE FROM sessions WHERE user_id=? AND token_hash!=?", (ctx.user["id"], keep)).rowcount
+    log_act(ctx.c, ctx.user["id"], "Signed out all other devices")
+    return {"ok": True, "signed_out": n}
 
 
 @route("GET", r"/api/settings")
@@ -1729,8 +1916,18 @@ def r_portal(ctx):
                               AND status='scheduled' AND substr(start,1,10)>=? ORDER BY start LIMIT 50""", (cl["id"], t))
     reqs = rows(ctx.c, """SELECT id,title,status,created FROM items WHERE client_id=? AND source='portal' ORDER BY id DESC LIMIT 30""", (cl["id"],))
     owner = one(ctx.c, "SELECT name,email,phone FROM users WHERE id=?", (cl["owner_id"],)) if cl["owner_id"] else None
+    shared_files = rows(ctx.c, """SELECT f.*, u.name uploader, u.role uploader_role FROM files f LEFT JOIN users u ON u.id=f.uploaded_by
+                                  WHERE f.shared=1 AND ((f.entity='client' AND f.entity_id=?)
+                                     OR (f.entity='item' AND f.entity_id IN (SELECT id FROM items WHERE client_id=? AND shared=1))
+                                     OR (f.entity='meeting' AND f.entity_id IN (SELECT id FROM meetings WHERE client_id=? AND shared=1)))
+                                  ORDER BY f.id DESC LIMIT 100""", (cl["id"], cl["id"], cl["id"]))
+    files = []
+    for r in shared_files:
+        d = file_row_public(r)
+        d["mine"] = r["uploaded_by"] == ctx.user["id"]
+        files.append(d)
     return {"client": {"name": cl["name"]}, "deadlines": deadlines, "meetings": meetings, "requests": reqs,
-            "contact": owner, "today": t}
+            "contact": owner, "today": t, "files": files}
 
 
 @route("POST", r"/api/portal/request", roles=("client",))
@@ -1746,6 +1943,724 @@ def r_portal_request(ctx):
                          "From %s (%s)\n\n%s" % (ctx.user["name"], ctx.user["email"], details), utcnow_s(), ctx.user["id"]))
     notify(ctx.c, owner, "request", "New request from %s: %s" % (cl["name"], title), "#/deadlines/%d" % cur.lastrowid, urgent=True)
     return {"id": cur.lastrowid}
+
+
+# ---------------------------------------------------------------- uploads (images and documents)
+import zipfile, io
+
+UPLOAD_DIR_NAME = "uploads"
+# extension -> (kind, mime, can be shown in the browser)
+FILE_TYPES = {
+    "png": ("image", "image/png", True), "jpg": ("image", "image/jpeg", True), "jpeg": ("image", "image/jpeg", True),
+    "gif": ("image", "image/gif", True), "webp": ("image", "image/webp", True), "heic": ("image", "image/heic", False),
+    "pdf": ("pdf", "application/pdf", True),
+    "docx": ("office", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", False),
+    "xlsx": ("office", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", False),
+    "pptx": ("office", "application/vnd.openxmlformats-officedocument.presentationml.presentation", False),
+    "doc": ("ole", "application/msword", False), "xls": ("ole", "application/vnd.ms-excel", False),
+    "ppt": ("ole", "application/vnd.ms-powerpoint", False),
+    "txt": ("text", "text/plain", False), "csv": ("text", "text/csv", False),
+}
+OFFICE_PART = {"docx": "word/", "xlsx": "xl/", "pptx": "ppt/"}
+
+
+def uploads_dir():
+    d = os.path.join(DATA_DIR, UPLOAD_DIR_NAME)
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def clean_filename(name):
+    name = str(name or "").replace("\\", "/").split("/")[-1]
+    name = re.sub(r"[\x00-\x1f\x7f<>:\"|?*]", "", name).strip(" .")
+    if not name:
+        raise ApiError(400, "The file has no name")
+    if len(name) > 120:
+        base, _, ext = name.rpartition(".")
+        name = (base[:100] + "." + ext) if base else name[:120]
+    return name
+
+
+def sniff_file(name, data):
+    """Checks the real content of an upload, not just its name. Returns (extension, mime, inline_ok)."""
+    ext = name.rsplit(".", 1)[-1].lower() if "." in name else ""
+    if ext not in FILE_TYPES:
+        raise ApiError(400, "This file type is not allowed. You can upload images (JPG, PNG, GIF, WebP, HEIC), PDF, Word, Excel, PowerPoint, TXT and CSV.")
+    kind, mime, inline = FILE_TYPES[ext]
+    if not data:
+        raise ApiError(400, "The file is empty")
+    ok = False
+    if ext == "png": ok = data.startswith(b"\x89PNG\r\n\x1a\n")
+    elif ext in ("jpg", "jpeg"): ok = data.startswith(b"\xff\xd8\xff")
+    elif ext == "gif": ok = data[:6] in (b"GIF87a", b"GIF89a")
+    elif ext == "webp": ok = data[:4] == b"RIFF" and data[8:12] == b"WEBP"
+    elif ext == "heic": ok = data[4:8] == b"ftyp" and data[8:12] in (b"heic", b"heix", b"mif1", b"msf1", b"hevc", b"heim", b"heis")
+    elif ext == "pdf": ok = data[:5] == b"%PDF-"
+    elif kind == "ole": ok = data.startswith(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1")
+    elif kind == "office":
+        try:
+            z = zipfile.ZipFile(io.BytesIO(data))
+            names = z.namelist()
+            total = sum(i.file_size for i in z.infolist())
+            ok = "[Content_Types].xml" in names and any(n.startswith(OFFICE_PART[ext]) for n in names) and total < 200 * 1024 * 1024 and len(names) < 5000
+        except Exception:
+            ok = False
+    elif kind == "text":
+        try:
+            data[:200000].decode("utf-8")
+            ok = b"\x00" not in data[:200000]
+        except UnicodeDecodeError:
+            ok = False
+    if not ok:
+        raise ApiError(400, "This file does not look like a real %s file, so it was not saved." % ext.upper())
+    return ext, mime, inline
+
+
+def store_upload(c, user, entity, entity_id, name, data, shared):
+    name = clean_filename(name)
+    ext, mime, inline = sniff_file(name, data)
+    if len(data) > MAX_UPLOAD:
+        raise ApiError(413, "That file is too big. The limit is %d MB." % (MAX_UPLOAD // 1048576))
+    used = one(c, "SELECT COALESCE(SUM(size),0) n FROM files")["n"]
+    if used + len(data) > UPLOAD_QUOTA:
+        raise ApiError(400, "The file storage is full. Delete old files in the app or ask for more disk space.")
+    stored = secrets.token_hex(16) + ".bin"
+    with open(os.path.join(uploads_dir(), stored), "wb") as f:
+        f.write(data)
+    cur = c.execute("""INSERT INTO files(entity,entity_id,name,mime,size,sha256,stored,shared,uploaded_by,created)
+                       VALUES(?,?,?,?,?,?,?,?,?,?)""",
+                    (entity, entity_id, name, mime, len(data), hashlib.sha256(data).hexdigest(), stored, 1 if shared else 0, user["id"], utcnow_s()))
+    return cur.lastrowid
+
+
+def file_row_public(r):
+    ext = r["name"].rsplit(".", 1)[-1].lower() if "." in r["name"] else ""
+    return {"id": r["id"], "name": r["name"], "size": r["size"], "mime": r["mime"], "shared": r["shared"], "created": r["created"],
+            "kind": FILE_TYPES.get(ext, ("other",))[0], "uploaded_by_name": r.get("uploader") or "", "uploaded_by_client": r.get("uploader_role") == "client"}
+
+
+def remove_files_for(c, entity, entity_id):
+    for r in rows(c, "SELECT stored FROM files WHERE entity=? AND entity_id=?", (entity, entity_id)):
+        try:
+            os.remove(os.path.join(uploads_dir(), r["stored"]))
+        except OSError:
+            pass
+    c.execute("DELETE FROM files WHERE entity=? AND entity_id=?", (entity, entity_id))
+
+
+def entity_client_id(c, entity, entity_id):
+    """Which client a file's parent belongs to (None for internal items), or raises if the parent does not exist."""
+    if entity == "client":
+        r = one(c, "SELECT id FROM clients WHERE id=?", (entity_id,))
+        if not r:
+            raise ApiError(404, "Client not found")
+        return r["id"]
+    table = {"item": "items", "meeting": "meetings"}.get(entity)
+    if not table:
+        raise ApiError(400, "Files can be attached to a client, a deadline or a meeting")
+    r = one(c, "SELECT client_id FROM %s WHERE id=?" % table, (entity_id,))
+    if not r:
+        raise ApiError(404, "Not found")
+    return r["client_id"]
+
+
+def q1(ctx, key, default=""):
+    v = ctx.query.get(key)
+    return v[0] if v else default
+
+
+@route("POST", r"/api/files")
+def r_file_upload(ctx):
+    entity, eid = q1(ctx, "entity"), q1(ctx, "id")
+    if not eid.isdigit():
+        raise ApiError(400, "Missing id")
+    entity_client_id(ctx.c, entity, int(eid))
+    shared = q1(ctx, "shared") == "1"
+    fid = store_upload(ctx.c, ctx.user, entity, int(eid), q1(ctx, "name"), ctx.raw, shared)
+    log_act(ctx.c, ctx.user["id"], "Uploaded file: " + clean_filename(q1(ctx, "name")))
+    return {"id": fid}
+
+
+@route("GET", r"/api/files")
+def r_file_list(ctx):
+    entity, eid = q1(ctx, "entity"), q1(ctx, "id")
+    if not eid.isdigit():
+        raise ApiError(400, "Missing id")
+    entity_client_id(ctx.c, entity, int(eid))
+    rs = rows(ctx.c, """SELECT f.*, u.name uploader, u.role uploader_role FROM files f LEFT JOIN users u ON u.id=f.uploaded_by
+                        WHERE f.entity=? AND f.entity_id=? ORDER BY f.id DESC""", (entity, int(eid)))
+    return [file_row_public(r) for r in rs]
+
+
+@route("PUT", r"/api/files/(?P<id>\d+)")
+def r_file_update(ctx, id):
+    f = one(ctx.c, "SELECT * FROM files WHERE id=?", (id,))
+    if not f:
+        raise ApiError(404, "File not found")
+    if "shared" in ctx.body:
+        ctx.c.execute("UPDATE files SET shared=? WHERE id=?", (1 if ctx.body.get("shared") else 0, id))
+    if "name" in ctx.body:
+        ctx.c.execute("UPDATE files SET name=? WHERE id=?", (clean_filename(ctx.body["name"]), id))
+        sniff_ext = ctx.body["name"].rsplit(".", 1)[-1].lower() if "." in ctx.body["name"] else ""
+        if sniff_ext != (f["name"].rsplit(".", 1)[-1].lower() if "." in f["name"] else ""):
+            raise ApiError(400, "Keep the same file ending when you rename a file")
+    return {"ok": True}
+
+
+@route("DELETE", r"/api/files/(?P<id>\d+)")
+def r_file_delete(ctx, id):
+    f = one(ctx.c, "SELECT * FROM files WHERE id=?", (id,))
+    if not f:
+        raise ApiError(404, "File not found")
+    try:
+        os.remove(os.path.join(uploads_dir(), f["stored"]))
+    except OSError:
+        pass
+    ctx.c.execute("DELETE FROM files WHERE id=?", (id,))
+    log_act(ctx.c, ctx.user["id"], "Deleted file: " + f["name"])
+    return {"ok": True}
+
+
+def file_allowed_for(c, user, f):
+    if user["role"] in ("director", "staff"):
+        return True
+    if user["role"] != "client" or not f["shared"]:
+        return False
+    if f["entity"] != "client":  # a file on a deadline or meeting is only visible while that deadline or meeting is shared too
+        table = "items" if f["entity"] == "item" else "meetings"
+        parent = one(c, "SELECT shared FROM %s WHERE id=?" % table, (f["entity_id"],))
+        if not parent or not parent["shared"]:
+            return False
+    return entity_client_id(c, f["entity"], f["entity_id"]) == user["client_id"]
+
+
+def send_file(handler, c, user, id, inline):
+    f = one(c, "SELECT * FROM files WHERE id=?", (id,))
+    try:
+        allowed = bool(f) and file_allowed_for(c, user, f)
+    except ApiError:
+        allowed = False
+    if not allowed:
+        raise ApiError(404, "File not found")  # same answer for "missing" and "not yours"
+    path = os.path.join(uploads_dir(), f["stored"])
+    if not os.path.isfile(path):
+        raise ApiError(404, "File not found")
+    ext = f["name"].rsplit(".", 1)[-1].lower() if "." in f["name"] else ""
+    show = inline and FILE_TYPES.get(ext, ("", "", False))[2]
+    with open(path, "rb") as fh:
+        data = fh.read()
+    ascii_name = re.sub(r"[^A-Za-z0-9._ -]", "_", f["name"])
+    disp = "%s; filename=\"%s\"; filename*=UTF-8''%s" % ("inline" if show else "attachment", ascii_name, urllib.parse.quote(f["name"]))
+    handler._send(200, data, f["mime"], {"Content-Disposition": disp, "Content-Security-Policy": "default-src 'none'; sandbox",
+                                         "Cache-Control": "private, no-store"})
+
+
+@route("POST", r"/api/portal/files", roles=("client",))
+def r_portal_upload(ctx):
+    cl = portal_client(ctx)
+    fid = store_upload(ctx.c, ctx.user, "client", cl["id"], q1(ctx, "name"), ctx.raw, True)
+    owner = cl["owner_id"] or (one(ctx.c, "SELECT id FROM users WHERE role='director' AND active=1 ORDER BY id")["id"])
+    notify(ctx.c, owner, "request", "%s sent a file: %s" % (cl["name"], clean_filename(q1(ctx, "name"))), "#/clients/%d" % cl["id"], urgent=True)
+    return {"id": fid}
+
+
+@route("DELETE", r"/api/portal/files/(?P<id>\d+)", roles=("client",))
+def r_portal_file_delete(ctx, id):
+    cl = portal_client(ctx)
+    f = one(ctx.c, "SELECT * FROM files WHERE id=? AND entity='client' AND entity_id=? AND uploaded_by=?", (id, cl["id"], ctx.user["id"]))
+    if not f:
+        raise ApiError(404, "File not found")
+    try:
+        os.remove(os.path.join(uploads_dir(), f["stored"]))
+    except OSError:
+        pass
+    ctx.c.execute("DELETE FROM files WHERE id=?", (id,))
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------- fewer clicks: snooze, quick add, standard deadlines, search
+@route("POST", r"/api/items/(?P<id>\d+)/snooze")
+def r_item_snooze(ctx, id):
+    it = one(ctx.c, "SELECT * FROM items WHERE id=?", (id,))
+    if not it or it["status"] == "done":
+        raise ApiError(404, "Not found")
+    t = today_local()
+    if ctx.body.get("date"):
+        new = D(ctx.body, "date", True)
+    else:
+        days = I(ctx.body, "days", 1)
+        if days < 1 or days > 365:
+            raise ApiError(400, "Pick between 1 and 365 days")
+        base = max(dt.date.fromisoformat(it["due_date"]), t)
+        new = (base + dt.timedelta(days=days)).isoformat()
+    if new < t.isoformat():
+        raise ApiError(400, "Pick a date from today onwards")
+    ctx.c.execute("UPDATE items SET due_date=? WHERE id=?", (new, id))
+    log_act(ctx.c, ctx.user["id"], "Moved %s to %s" % (it["title"], fmt_d(new)))
+    return {"ok": True, "due_date": new}
+
+
+MONTH_NAMES = {"jan": 1, "january": 1, "januari": 1, "feb": 2, "february": 2, "februari": 2, "mar": 3, "march": 3, "maart": 3, "mrt": 3,
+               "apr": 4, "april": 4, "may": 5, "mei": 5, "jun": 6, "june": 6, "juni": 6, "jul": 7, "july": 7, "juli": 7,
+               "aug": 8, "august": 8, "augustus": 8, "sep": 9, "sept": 9, "september": 9, "oct": 10, "october": 10, "okt": 10, "oktober": 10,
+               "nov": 11, "november": 11, "dec": 12, "december": 12}
+WEEKDAY_NAMES = {"monday": 0, "mon": 0, "maandag": 0, "tuesday": 1, "tue": 1, "tues": 1, "dinsdag": 1, "wednesday": 2, "wed": 2, "woensdag": 2,
+                 "thursday": 3, "thu": 3, "thur": 3, "thurs": 3, "donderdag": 3, "friday": 4, "fri": 4, "vrijdag": 4,
+                 "saturday": 5, "sat": 5, "zaterdag": 5, "sunday": 6, "sun": 6, "zondag": 6}
+SERVICE_WORDS = [("BTW Submission", r"btw|vat"), ("HR Support", r"payroll|salary|salaries|salaris|hr\b|contract"),
+                 ("Internal Audit", r"audit"), ("Freelance Accounting", r"bookkeeping|boekhouding|accounts|accounting|ledger|financial statements"),
+                 ("Management Consulting", r"consult|strategy|advice"), ("Project Management", r"project"),
+                 ("Software (ITSOFTLAB360)", r"software|itsoftlab|app\b|system")]
+
+
+def _add_months(d, n):
+    m = d.month - 1 + n
+    y, m = d.year + m // 12, m % 12 + 1
+    return dt.date(y, m, min(d.day, pycal.monthrange(y, m)[1]))
+
+
+def _norm_name(n):
+    n = re.sub(r"^sample\s*-\s*", "", n.lower())
+    n = re.sub(r"\b(n\.?v\.?|b\.?v\.?|ltd|inc|llc)\b", "", n)
+    return re.sub(r"\s+", " ", re.sub(r"[^\w\s]", " ", n)).strip()
+
+
+def parse_quick(c, text, user):
+    """Turns one typed line like 'BTW Palm Trading every month on the 15th' into a deadline, task or meeting."""
+    text = re.sub(r"\s+", " ", str(text or "")).strip()
+    if not text or len(text) > 300:
+        raise ApiError(400, "Type what you want to add, for example: BTW Palm Trading every month on the 15th")
+    w = " " + text + " "
+    today = today_local()
+    out = {"recurrence": "none", "priority": "normal", "client_id": None, "client_name": "", "service": "", "owner_id": None, "owner_name": "",
+           "date_guessed": False}
+
+    def take(pattern, flags=re.I):
+        nonlocal w
+        m = re.search(pattern, w, flags)
+        if m:
+            w = w[:m.start()] + " " + w[m.end():]
+        return m
+
+    m = take(r"\b(?:every|each|elke|elk)\s+(?:other\s+)?(week|month|quarter|year|maand|kwartaal|jaar)\b")
+    if m:
+        out["recurrence"] = {"week": "weekly", "month": "monthly", "maand": "monthly", "quarter": "quarterly", "kwartaal": "quarterly",
+                             "year": "yearly", "jaar": "yearly"}[m.group(1).lower()]
+    else:
+        m = take(r"\b(weekly|monthly|quarterly|yearly|annually|annual|wekelijks|maandelijks|jaarlijks)\b")
+        if m:
+            out["recurrence"] = {"weekly": "weekly", "wekelijks": "weekly", "monthly": "monthly", "maandelijks": "monthly", "quarterly": "quarterly",
+                                 "yearly": "yearly", "annually": "yearly", "annual": "yearly", "jaarlijks": "yearly"}[m.group(1).lower()]
+    if take(r"\b(urgent|asap|high priority|important|dringend)\b"):
+        out["priority"] = "high"
+    # client: the longest client name found in the text
+    best = None
+    plain = re.sub(r"[^\w\s]", " ", w.lower())
+    clients_all = rows(c, "SELECT id,name,owner_id FROM clients WHERE status!='archived'")
+    for cl in clients_all:
+        nn = _norm_name(cl["name"])
+        if nn and re.search(r"(?<!\w)" + re.escape(nn) + r"(?!\w)", plain):
+            if not best or len(nn) > len(best[1]):
+                best = (cl, nn)
+    if not best:  # a distinctive first word is enough ("Kasimex" for "Kasimex Start-up"), if only one client starts with it
+        firsts = {}
+        for cl in clients_all:
+            fw = (_norm_name(cl["name"]).split() or [""])[0]
+            if len(fw) >= 5:
+                firsts.setdefault(fw, []).append(cl)
+        for fw, lst in firsts.items():
+            if len(lst) == 1 and re.search(r"(?<!\w)" + re.escape(fw) + r"(?!\w)", plain):
+                best = (lst[0], fw)
+                break
+    if best:
+        cl, nn = best
+        words = nn.split()
+        w = re.sub(r"(?i)" + r"[\W_]+".join(re.escape(x) for x in words) + r"(?:[\W_]+(?:n\.?v\.?|b\.?v\.?))?", " ", w, count=1)
+        w = re.sub(r"(?i)\bsample\s*-\s*", " ", w)
+        out["client_id"], out["client_name"] = cl["id"], cl["name"]
+    # owner: "for Ben", "assign to Kim"
+    people = rows(c, "SELECT id,name FROM users WHERE active=1 AND role!='client'")
+    for u in people:
+        first = re.escape(u["name"].split()[0].lower())
+        m = take(r"\b(?:assign(?:ed)?\s+to|owner|for|voor)\s+" + first + r"\b")
+        if m:
+            out["owner_id"], out["owner_name"] = u["id"], u["name"]
+            break
+    # time of day
+    hh = mm = None
+    m = take(r"\b(?:at\s+)?(\d{1,2})[:.](\d{2})\s*(am|pm)?\b")
+    if m:
+        hh, mm = int(m.group(1)), int(m.group(2))
+        if m.group(3):
+            hh = hh % 12 + (12 if m.group(3).lower() == "pm" else 0)
+    else:
+        m = take(r"\bat\s+(\d{1,2})\s*(am|pm|h|u)?\b")
+        if m:
+            hh, mm = int(m.group(1)), 0
+            if m.group(2) and m.group(2).lower() in ("am", "pm"):
+                hh = hh % 12 + (12 if m.group(2).lower() == "pm" else 0)
+        else:
+            m = take(r"\b(\d{1,2})\s*(am|pm)\b")
+            if m:
+                hh, mm = int(m.group(1)) % 12 + (12 if m.group(2).lower() == "pm" else 0), 0
+    if hh is not None and not (0 <= hh <= 23 and 0 <= mm <= 59):
+        hh = mm = None
+    # date
+    due = None
+    low = w.lower()
+    m = take(r"\b(\d{4})-(\d{2})-(\d{2})\b")
+    if m:
+        try:
+            due = dt.date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+        except ValueError:
+            raise ApiError(400, "That date does not exist")
+    if not due:
+        m = take(r"\b(day after tomorrow|overmorgen)\b")
+        if m: due = today + dt.timedelta(days=2)
+    if not due:
+        m = take(r"\b(tomorrow|morgen)\b")
+        if m: due = today + dt.timedelta(days=1)
+    if not due:
+        m = take(r"\b(today|vandaag|tonight)\b")
+        if m: due = today
+    if not due:
+        m = take(r"\b(?:the\s+)?(?:end of (?:the )?month|month end|einde van de maand|eom)\b")
+        if m:
+            due = dt.date(today.year, today.month, pycal.monthrange(today.year, today.month)[1])
+            if due < today:
+                nm = _add_months(dt.date(today.year, today.month, 1), 1)
+                due = dt.date(nm.year, nm.month, pycal.monthrange(nm.year, nm.month)[1])
+    if not due:
+        m = take(r"\bnext week\b|\bvolgende week\b")
+        if m: due = today + dt.timedelta(days=7 - today.weekday())
+    if not due:
+        m = take(r"\b(?:on\s+)?(?:(next|this|volgende|aanstaande)\s+)?(" + "|".join(sorted(WEEKDAY_NAMES, key=len, reverse=True)) + r")\b")
+        if m:
+            wd = WEEKDAY_NAMES[m.group(2).lower()]
+            ahead = (wd - today.weekday()) % 7
+            if ahead == 0:
+                ahead = 7  # "monday" said on a Monday means next Monday
+            due = today + dt.timedelta(days=ahead)
+    if not due:
+        mn = "|".join(sorted(MONTH_NAMES, key=len, reverse=True))
+        m = take(r"\b(?:on\s+)?(?:the\s+)?(\d{1,2})(?:st|nd|rd|th|e)?\s+(?:of\s+)?(" + mn + r")\.?(?:\s+(\d{4}))?\b")
+        day = mon = yr = None
+        if m:
+            day, mon, yr = int(m.group(1)), MONTH_NAMES[m.group(2).lower()], m.group(3)
+        else:
+            m = take(r"\b(" + mn + r")\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s+(\d{4}))?\b")
+            if m:
+                day, mon, yr = int(m.group(2)), MONTH_NAMES[m.group(1).lower()], m.group(3)
+        if m:
+            year = int(yr) if yr else today.year
+            try:
+                due = dt.date(year, mon, day)
+            except ValueError:
+                raise ApiError(400, "That date does not exist")
+            if not yr and due < today:
+                due = dt.date(year + 1, mon, day)
+    if not due:
+        m = take(r"\b(\d{1,2})/(\d{1,2})(?:/(\d{2,4}))?\b")
+        if m:
+            day, mon = int(m.group(1)), int(m.group(2))
+            yr = int(m.group(3)) + (2000 if m.group(3) and len(m.group(3)) == 2 else 0) if m.group(3) else None
+            try:
+                due = dt.date(yr or today.year, mon, day)
+            except ValueError:
+                raise ApiError(400, "That date does not exist (dates are day/month)")
+            if not yr and due < today:
+                due = dt.date(today.year + 1, mon, day)
+    if not due:
+        m = take(r"\b(?:on\s+)?(?:the\s+)?(\d{1,2})(?:st|nd|rd|th|e)\b")
+        if m:
+            day = int(m.group(1))
+            if not 1 <= day <= 31:
+                raise ApiError(400, "That day of the month does not exist")
+            cand = dt.date(today.year, today.month, min(day, pycal.monthrange(today.year, today.month)[1]))
+            if cand < today:
+                nm = _add_months(dt.date(today.year, today.month, 1), 1)
+                cand = dt.date(nm.year, nm.month, min(day, pycal.monthrange(nm.year, nm.month)[1]))
+            due = cand
+    # meeting, deadline or task
+    is_meeting = bool(re.search(r"\b(meeting|meet|call|vergadering|afspraak|appointment|zoom|teams|lunch)\b", low)) or (hh is not None)
+    if not due:
+        due = today
+        out["date_guessed"] = True
+    # title and service
+    title = re.sub(r"(?i)\b(on|by|at|for|the|due|next|this|voor|op|om)\b(?=\s*$)", " ", w)
+    title = re.sub(r"(?i)^\s*(?:\+|(?:add|new|please|create|maak)\b)\s*", "", title)
+    title = re.sub(r"(?i)\b(on|by|at|the)\b\s*(?=$)", " ", title)
+    title = re.sub(r"\s+", " ", title).strip(" ,.-:;")
+    for _ in range(3):
+        title = re.sub(r"(?i)(?:\s|^)(on|by|at|for|the|due|next|op|om|with|to|from|about|and|re|met|aan)\s*$", "", title).strip(" ,.-:;")
+    title = {"btw": "BTW return", "payroll": "Payroll run", "audit": "Internal audit", "vat": "BTW return"}.get(title.lower(), title)
+    original_low = text.lower()
+    svc = ""
+    own = [r["service"] for r in rows(c, "SELECT service FROM client_services WHERE client_id=?", (out["client_id"],))] if out["client_id"] else []
+    for name, pat in SERVICE_WORDS:
+        if re.search(r"\b(?:" + pat + r")", original_low) and (not own or name in own):
+            svc = name
+            break
+    out["service"] = svc
+    if not title:
+        title = "Meeting" if is_meeting else ("Follow up" if out["client_id"] else text)
+    title = title[0].upper() + title[1:]
+    if out["client_name"] and not is_meeting and not re.search(re.escape(_norm_name(out["client_name"])), title.lower()):
+        pass  # the client is shown beside the title, no need to repeat it
+    out["title"] = title[:160]
+    kind = "task"
+    if is_meeting:
+        kind = "meeting"
+    elif re.search(r"\b(deadline|due|file|submit|submission|return|btw|payroll|audit|statements|report)\b", original_low) or out["recurrence"] != "none":
+        kind = "deadline"
+    out["kind"] = kind
+    if kind == "meeting":
+        out["start"] = "%sT%02d:%02d" % (due.isoformat(), hh if hh is not None else 10, mm if mm is not None else 0)
+        out["recurrence"] = "none"
+    out["due_date"] = due.isoformat()
+    bits = ["Meeting" if kind == "meeting" else ("Deadline" if kind == "deadline" else "Task"), "'%s'" % out["title"]]
+    if out["client_name"]:
+        bits.append("for " + re.sub(r"^SAMPLE - ", "", out["client_name"]))
+    when = dt.datetime.fromisoformat(out["start"]).strftime("%a %d %b, %H:%M") if kind == "meeting" else due.strftime("%a %d %b")
+    bits.append("on " + when if not out["date_guessed"] else "today (no date given)")
+    if out["recurrence"] != "none":
+        bits.append({"weekly": "repeats weekly", "monthly": "repeats monthly", "quarterly": "repeats every 3 months", "yearly": "repeats yearly"}[out["recurrence"]])
+    if out["priority"] == "high":
+        bits.append("high priority")
+    if out["owner_name"]:
+        bits.append("for " + out["owner_name"].split()[0])
+    out["summary"] = " ".join(bits[:2]) + ", " + ", ".join(bits[2:]) if len(bits) > 2 else " ".join(bits)
+    return out
+
+
+@route("POST", r"/api/quick-add")
+def r_quick_add(ctx):
+    q = parse_quick(ctx.c, ctx.body.get("text", ""), ctx.user)
+    if ctx.body.get("preview"):
+        return {"preview": True, **{k: q[k] for k in ("kind", "title", "summary", "date_guessed", "client_name", "recurrence", "due_date")}}
+    body = {"title": q["title"], "client_id": q["client_id"], "owner_id": q["owner_id"], "priority": q["priority"], "recurrence": q["recurrence"],
+            "service": q["service"], "due_date": q["due_date"], "kind": "task" if q["kind"] == "task" else "deadline"}
+    if q["kind"] == "meeting":
+        body = {"title": q["title"], "client_id": q["client_id"], "owner_id": q["owner_id"], "start": q["start"], "duration_min": 60}
+        res = r_meeting_new(Ctx(ctx.c, ctx.user, body, {}, ctx.handler))
+        return {"kind": "meeting", "id": res["id"], "summary": q["summary"]}
+    res = r_item_new(Ctx(ctx.c, ctx.user, body, {}, ctx.handler))
+    return {"kind": q["kind"], "id": res["id"], "summary": q["summary"]}
+
+
+STANDARD_DEADLINES = [
+    ("BTW return", "BTW Submission", "monthly"), ("Monthly bookkeeping close", "Freelance Accounting", "monthly"),
+    ("Quarterly management accounts", "Freelance Accounting", "quarterly"), ("Annual financial statements", "Freelance Accounting", "yearly"),
+    ("Payroll run", "HR Support", "monthly"), ("Annual contract and leave review", "HR Support", "yearly"),
+    ("Internal audit fieldwork", "Internal Audit", "quarterly"), ("Internal audit report", "Internal Audit", "yearly"),
+    ("Monthly management review", "Management Consulting", "monthly"), ("Quarterly strategy review", "Management Consulting", "quarterly"),
+    ("Project status report", "Project Management", "monthly"),
+    ("Monthly system check", "Software (ITSOFTLAB360)", "monthly"), ("Annual licence and renewal review", "Software (ITSOFTLAB360)", "yearly"),
+]
+
+
+@route("GET", r"/api/clients/(?P<id>\d+)/standard-deadlines")
+def r_std_list(ctx, id):
+    cl = one(ctx.c, "SELECT id FROM clients WHERE id=?", (id,))
+    if not cl:
+        raise ApiError(404, "Client not found")
+    own = {r["service"] for r in rows(ctx.c, "SELECT service FROM client_services WHERE client_id=?", (id,))}
+    have = {r["title"].lower() for r in rows(ctx.c, "SELECT title FROM items WHERE client_id=? AND status!='done'", (id,))}
+    t = today_local()
+    sug = _add_months(dt.date(t.year, t.month, 1), 1).replace(day=15).isoformat() if t.day > 15 else t.replace(day=15).isoformat()
+    return [{"title": a, "service": b, "recurrence": r, "suggested_date": sug, "exists": a.lower() in have}
+            for a, b, r in STANDARD_DEADLINES if b in own]
+
+
+@route("POST", r"/api/clients/(?P<id>\d+)/standard-deadlines")
+def r_std_create(ctx, id):
+    if not one(ctx.c, "SELECT id FROM clients WHERE id=?", (id,)):
+        raise ApiError(404, "Client not found")
+    lst = ctx.body.get("items")
+    if not isinstance(lst, list) or not lst or len(lst) > 30:
+        raise ApiError(400, "Pick at least one deadline")
+    have = {r["title"].lower() for r in rows(ctx.c, "SELECT title FROM items WHERE client_id=? AND status!='done'", (id,))}
+    made = 0
+    for x in lst:
+        if not isinstance(x, dict):
+            raise ApiError(400, "Invalid list")
+        std = [t for t in STANDARD_DEADLINES if t[0] == x.get("title")]
+        if not std:
+            raise ApiError(400, "Unknown standard deadline")
+        if std[0][0].lower() in have:
+            continue
+        sub = Ctx(ctx.c, ctx.user, {"title": std[0][0], "kind": "deadline", "service": std[0][1], "recurrence": std[0][2],
+                                    "due_date": x.get("due_date"), "client_id": id}, {}, ctx.handler)
+        r_item_new(sub)
+        made += 1
+    return {"created": made}
+
+
+@route("GET", r"/api/search")
+def r_search(ctx):
+    q = q1(ctx, "q").strip()[:60]
+    if len(q) < 2:
+        return {"clients": [], "items": [], "meetings": [], "posts": [], "files": []}
+    like = "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+    return {
+        "clients": rows(ctx.c, "SELECT id,name,status FROM clients WHERE name LIKE ? ESCAPE '\\' OR email LIKE ? ESCAPE '\\' OR industry LIKE ? ESCAPE '\\' ORDER BY name LIMIT 6", (like, like, like)),
+        "items": rows(ctx.c, """SELECT i.id,i.title,i.due_date,i.status,i.kind,c.name client_name FROM items i LEFT JOIN clients c ON c.id=i.client_id
+                                WHERE i.title LIKE ? ESCAPE '\\' OR i.notes LIKE ? ESCAPE '\\' OR c.name LIKE ? ESCAPE '\\' ORDER BY (i.status='done'), i.due_date LIMIT 6""", (like, like, like)),
+        "meetings": rows(ctx.c, "SELECT id,title,start FROM meetings WHERE title LIKE ? ESCAPE '\\' OR agenda LIKE ? ESCAPE '\\' ORDER BY start DESC LIMIT 4", (like, like)),
+        "posts": rows(ctx.c, "SELECT id,title,scheduled_date FROM posts WHERE title LIKE ? ESCAPE '\\' ORDER BY scheduled_date DESC LIMIT 3", (like,)),
+        "files": rows(ctx.c, "SELECT id,name,entity,entity_id FROM files WHERE name LIKE ? ESCAPE '\\' ORDER BY id DESC LIMIT 4", (like,)),
+    }
+
+
+# ---------------------------------------------------------------- reports
+def month_floor(d):
+    return d.replace(day=1)
+
+
+@route("GET", r"/api/reports")
+def r_reports(ctx):
+    c = ctx.c
+    t = today_local()
+    months = I({"m": q1(ctx, "months", "6")}, "m", 6)
+    months = max(1, min(months, 24))
+    start = _add_months(month_floor(t), -(months - 1))
+    start_s = start.isoformat()
+    tz = TZ()
+
+    def local_date(utc_s):
+        if not utc_s:
+            return None
+        return dt.datetime.strptime(utc_s, "%Y-%m-%d %H:%M:%S").replace(tzinfo=dt.timezone.utc).astimezone(tz).date().isoformat()
+
+    done = rows(c, """SELECT i.id,i.title,i.due_date,i.completed_at,i.owner_id,i.service,i.client_id FROM items i
+                      WHERE i.status='done' AND i.completed_at IS NOT NULL AND i.due_date>=?""", (start_s,))
+    for d in done:
+        d["done_on"] = local_date(d["completed_at"])
+        d["on_time"] = d["done_on"] <= d["due_date"] if d["done_on"] else None
+    by_month = {}
+    for i in range(months):
+        m = _add_months(start, i).strftime("%Y-%m")
+        by_month[m] = {"month": m, "on_time": 0, "late": 0, "open_overdue": 0}
+    for d in done:
+        k = d["due_date"][:7]
+        if k in by_month:
+            by_month[k]["on_time" if d["on_time"] else "late"] += 1
+    for r in rows(c, "SELECT due_date FROM items WHERE status!='done' AND due_date<? AND due_date>=?", (t.isoformat(), start_s)):
+        k = r["due_date"][:7]
+        if k in by_month:
+            by_month[k]["open_overdue"] += 1
+    total_done = len(done)
+    on_time = sum(1 for d in done if d["on_time"])
+    open_n = one(c, "SELECT COUNT(*) n FROM items WHERE status!='done'")["n"]
+    overdue_n = one(c, "SELECT COUNT(*) n FROM items WHERE status!='done' AND due_date<?", (t.isoformat(),))["n"]
+
+    people = rows(c, "SELECT id,name FROM users WHERE active=1 AND role!='client' ORDER BY name")
+    t7 = (t + dt.timedelta(days=7)).isoformat()
+    for p in people:
+        p["open"] = one(c, "SELECT COUNT(*) n FROM items WHERE owner_id=? AND status!='done'", (p["id"],))["n"]
+        p["overdue"] = one(c, "SELECT COUNT(*) n FROM items WHERE owner_id=? AND status!='done' AND due_date<?", (p["id"], t.isoformat()))["n"]
+        p["next7"] = one(c, "SELECT COUNT(*) n FROM items WHERE owner_id=? AND status!='done' AND due_date>=? AND due_date<=?", (p["id"], t.isoformat(), t7))["n"]
+        mine = [d for d in done if d["owner_id"] == p["id"]]
+        p["done"] = len(mine)
+        p["on_time_pct"] = round(100 * sum(1 for d in mine if d["on_time"]) / len(mine)) if mine else None
+        p["meetings"] = one(c, "SELECT COUNT(*) n FROM meetings WHERE owner_id=? AND status!='cancelled' AND substr(start,1,10)>=?", (p["id"], start_s))["n"]
+
+    clients = rows(c, "SELECT id,name,status,type FROM clients WHERE status!='archived' ORDER BY name")
+    for cl in clients:
+        cid = cl["id"]
+        cl["open"] = one(c, "SELECT COUNT(*) n FROM items WHERE client_id=? AND status!='done'", (cid,))["n"]
+        cl["overdue"] = one(c, "SELECT COUNT(*) n FROM items WHERE client_id=? AND status!='done' AND due_date<?", (cid, t.isoformat()))["n"]
+        nxt = one(c, "SELECT due_date,title FROM items WHERE client_id=? AND status!='done' ORDER BY due_date LIMIT 1", (cid,))
+        cl["next_due"] = nxt["due_date"] if nxt else ""
+        cl["next_title"] = nxt["title"] if nxt else ""
+        mine = [d for d in done if d["client_id"] == cid]
+        cl["done"] = len(mine)
+        cl["on_time_pct"] = round(100 * sum(1 for d in mine if d["on_time"]) / len(mine)) if mine else None
+        cl["meetings"] = one(c, "SELECT COUNT(*) n FROM meetings WHERE client_id=? AND status!='cancelled' AND substr(start,1,10)>=?", (cid, start_s))["n"]
+        cl["files"] = one(c, "SELECT COUNT(*) n FROM files WHERE (entity='client' AND entity_id=?)", (cid,))["n"]
+        cl["services"] = [r["service"] for r in rows(c, "SELECT service FROM client_services WHERE client_id=? ORDER BY service", (cid,))]
+
+    services = {}
+    for svc in SERVICES:
+        services[svc] = {"service": svc, "open": 0, "overdue": 0, "done": 0, "on_time": 0}
+    for r in rows(c, "SELECT service,due_date FROM items WHERE status!='done' AND service!=''"):
+        if r["service"] in services:
+            services[r["service"]]["open"] += 1
+            if r["due_date"] < t.isoformat():
+                services[r["service"]]["overdue"] += 1
+    for d in done:
+        if d["service"] in services:
+            services[d["service"]]["done"] += 1
+            services[d["service"]]["on_time"] += 1 if d["on_time"] else 0
+
+    posts = rows(c, "SELECT scheduled_date,platform,status FROM posts WHERE scheduled_date>=?", (start_s,))
+    post_months = {}
+    for p in posts:
+        k = p["scheduled_date"][:7]
+        e = post_months.setdefault(k, {"month": k, "posted": 0, "planned": 0, "Facebook": 0, "Instagram": 0})
+        e["posted" if p["status"] == "posted" else "planned"] += 1
+        for plat in ("Facebook", "Instagram"):
+            if p["platform"] in (plat, "Both"):
+                e[plat] += 1
+    meets = rows(c, "SELECT substr(start,1,7) m, COUNT(*) n FROM meetings WHERE status!='cancelled' AND substr(start,1,10)>=? GROUP BY 1 ORDER BY 1", (start_s,))
+    return {
+        "generated": now_local().strftime("%Y-%m-%d %H:%M"), "from": start_s, "months": months, "today": t.isoformat(),
+        "summary": {"open": open_n, "overdue": overdue_n, "done": total_done, "on_time_pct": round(100 * on_time / total_done) if total_done else None,
+                    "clients_active": one(c, "SELECT COUNT(*) n FROM clients WHERE status='active'")["n"],
+                    "prospects": one(c, "SELECT COUNT(*) n FROM clients WHERE status='prospect'")["n"],
+                    "meetings": sum(m["n"] for m in meets), "posts_done": sum(1 for p in posts if p["status"] == "posted")},
+        "by_month": list(by_month.values()), "people": people, "clients": clients, "services": list(services.values()),
+        "posts": sorted(post_months.values(), key=lambda e: e["month"]), "meetings_by_month": meets,
+    }
+
+
+# ---------------------------------------------------------------- full backup download (needs the password again)
+_backup_tokens = {}
+
+
+@route("POST", r"/api/backup/prepare")
+def r_backup_prepare(ctx):
+    need_director(ctx)
+    if rl_blocked("backup|" + str(ctx.user["id"]), 5, 600):
+        raise ApiError(429, "Too many tries. Please wait 10 minutes.")
+    if not check_pw(str(ctx.body.get("password", "")), ctx.user["pw_hash"], ctx.user["pw_salt"]):
+        rl_hit("backup|" + str(ctx.user["id"]), 600)
+        raise ApiError(400, "Your password is not correct")
+    tok = secrets.token_urlsafe(24)
+    now = time.time()
+    for k in [k for k, v in _backup_tokens.items() if v[1] < now]:
+        _backup_tokens.pop(k, None)
+    _backup_tokens[tok] = (ctx.user["id"], now + 120)
+    log_act(ctx.c, ctx.user["id"], "Downloaded a full backup")
+    return {"url": "/api/backup/%s.zip" % tok}
+
+
+def build_backup_zip(path):
+    snap = os.path.join(os.path.dirname(path), "snapshot.db")
+    src = sqlite3.connect(DB_PATH)
+    dst = sqlite3.connect(snap)
+    src.backup(dst)
+    dst.close()
+    src.close()
+    c = db()
+    try:
+        names = {r["stored"]: r for r in rows(c, "SELECT * FROM files")}
+    finally:
+        c.close()
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+        z.write(snap, "taskus-hub.db")
+        z.writestr("READ-ME.txt", "TaskUs Hub backup, made %s.\\n\\ntaskus-hub.db is the whole database (clients, deadlines, meetings, logins).\\n"
+                   "The files folder holds every uploaded document and image under its original name.\\n"
+                   "Keep this zip somewhere safe: it contains client data and login records.\\n" % now_local().strftime("%Y-%m-%d %H:%M"))
+        seen = set()
+        for stored, r in names.items():
+            full = os.path.join(uploads_dir(), stored)
+            if os.path.isfile(full):
+                arc = "files/%s-%s-%d-%s" % (r["entity"], r["entity_id"], r["id"], clean_filename(r["name"]))
+                if arc not in seen:
+                    seen.add(arc)
+                    z.write(full, arc)
+    os.remove(snap)
 
 
 # ---------------------------------------------------------------- seed data
@@ -1881,14 +2796,18 @@ def lan_urls():
 SECURITY_HEADERS = {
     "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY", "Referrer-Policy": "same-origin",
     "Content-Security-Policy": "default-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
-                               "font-src https://fonts.gstatic.com; img-src 'self' data:; script-src 'self'; "
-                               "frame-ancestors 'none'",
+                               "font-src https://fonts.gstatic.com; img-src 'self' data: blob:; script-src 'self'; "
+                               "object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'",
+    "Permissions-Policy": "camera=(), microphone=(), geolocation=(), payment=(), usb=()",
+    "Cross-Origin-Opener-Policy": "same-origin",
+    "Cross-Origin-Resource-Policy": "same-origin",
 }
 
 
 class Handler(BaseHTTPRequestHandler):
     server_version = "TaskUsHub"
     protocol_version = "HTTP/1.1"
+    timeout = 30  # drop connections that stall, so slow connections cannot tie up the server
     set_cookie = None
     clear_cookie = False
 
@@ -1913,12 +2832,15 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         for k, v in SECURITY_HEADERS.items():
-            self.send_header(k, v)
+            if k not in (extra or {}):
+                self.send_header(k, v)
         sec = "; Secure" if CONFIG.get("secure_cookies") else ""
+        if sec:
+            self.send_header("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
         if self.set_cookie:
-            self.send_header("Set-Cookie", "hub_session=%s; HttpOnly; SameSite=Lax; Path=/; Max-Age=%d%s" % (self.set_cookie, 14 * 86400, sec))
+            self.send_header("Set-Cookie", "hub_session=%s; HttpOnly; SameSite=Strict; Path=/; Max-Age=%d%s" % (self.set_cookie, SESSION_DAYS * 86400, sec))
         if self.clear_cookie:
-            self.send_header("Set-Cookie", "hub_session=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0%s" % sec)
+            self.send_header("Set-Cookie", "hub_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0%s" % sec)
         for k, v in (extra or {}).items():
             self.send_header(k, v)
         self.end_headers()
@@ -1942,6 +2864,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def handle_any(self, method):
         self.set_cookie, self.clear_cookie = None, False
+        self._raw = b""
         parsed = urllib.parse.urlparse(self.path)
         path = urllib.parse.unquote(parsed.path)
         if path == "/healthz" and method in ("GET", "HEAD"):
@@ -1953,18 +2876,35 @@ class Handler(BaseHTTPRequestHandler):
         if not path.startswith("/api/"):
             return self._send(404, {"error": "Not found"})
         try:
+            rip = client_ip(self)
+            if rl_blocked("req|" + rip, 600, 60):
+                self.close_connection = True
+                raise ApiError(429, "Too many requests. Please slow down and try again in a minute.")
+            rl_hit("req|" + rip, 60)
             body = {}
             if method in ("POST", "PUT", "DELETE"):
                 try:
                     n = int(self.headers.get("Content-Length") or 0)
                 except ValueError:
                     n = 0
-                if n > 1_000_000:
+                is_upload = method == "POST" and path in ("/api/files", "/api/portal/files")
+                if n > (MAX_UPLOAD + 4096 if is_upload else 1_000_000):
+                    # read and throw away the body (up to 30 MB) so the sender sees our message instead of a broken connection
+                    left = n if n <= 30 * 1048576 else 0
+                    while left > 0:
+                        chunk = self.rfile.read(min(65536, left))
+                        if not chunk:
+                            break
+                        left -= len(chunk)
                     self.close_connection = True
-                    raise ApiError(413, "Request too large")
-                raw = self.rfile.read(n) if n else b""
+                    raise ApiError(413, "That file is too big. The limit is %d MB." % (MAX_UPLOAD // 1048576) if is_upload else "Request too large")
                 if self.headers.get("X-Hub") != "1":
+                    self.close_connection = True
                     raise ApiError(403, "Request not allowed")
+                raw = self.rfile.read(n) if n else b""
+                if is_upload:
+                    self._raw = raw
+                    raw = b""
                 if raw:
                     try:
                         body = json.loads(raw)
@@ -1973,6 +2913,40 @@ class Handler(BaseHTTPRequestHandler):
                     if not isinstance(body, dict):
                         raise ApiError(400, "Invalid request")
             query = urllib.parse.parse_qs(parsed.query)
+            bk = re.match(r"^/api/backup/([A-Za-z0-9_\-]{20,})\.zip$", path) if method == "GET" else None
+            if bk:
+                c = db()
+                try:
+                    user = self.current_user(c)
+                    ent = _backup_tokens.get(bk.group(1))
+                    if not user or user["role"] != "director" or not ent or ent[0] != user["id"] or ent[1] < time.time():
+                        raise ApiError(404, "Not found")
+                    _backup_tokens.pop(bk.group(1), None)  # one use only, and only the person it was made for can use it up
+                finally:
+                    c.close()
+                import tempfile
+                tmpd = tempfile.mkdtemp(prefix="hubbackup")
+                try:
+                    zp = os.path.join(tmpd, "backup.zip")
+                    build_backup_zip(zp)
+                    with open(zp, "rb") as fh:
+                        data = fh.read()
+                finally:
+                    import shutil
+                    shutil.rmtree(tmpd, ignore_errors=True)
+                return self._send(200, data, "application/zip", {"Content-Disposition": 'attachment; filename="taskus-hub-backup-%s.zip"' % today_local().isoformat()})
+            dl = re.match(r"^/api/files/(\d+)/(download|view)$", path) if method == "GET" else None
+            if dl:
+                c = db()
+                try:
+                    user = self.current_user(c)
+                    if not user:
+                        raise ApiError(401, "Please log in")
+                    if user["must_change"] or needs_2fa_setup(user):
+                        raise ApiError(403, "Please finish setting up your login first")
+                    return send_file(self, c, user, int(dl.group(1)), dl.group(2) == "view")
+                finally:
+                    c.close()
             for m, rx, fn, roles in ROUTES:
                 if m != method:
                     continue
@@ -1992,6 +2966,7 @@ class Handler(BaseHTTPRequestHandler):
                         if needs_2fa_setup(user) and path not in ("/api/me", "/api/logout", "/api/password", "/api/2fa/setup", "/api/2fa/enable"):
                             raise ApiError(403, "Please set up two-step verification first")
                     ctx = Ctx(c, user, body, query, self)
+                    ctx.raw = getattr(self, "_raw", b"")
                     result = fn(ctx, **{k: int(v) for k, v in mt.groupdict().items()})
                     c.commit()
                     return self._send(200, result)
@@ -2014,7 +2989,25 @@ class Handler(BaseHTTPRequestHandler):
         s = one(c, "SELECT * FROM sessions WHERE token_hash=? AND expires>?", (tok_hash(tk), utcnow_s()))
         if not s:
             return None
-        return one(c, "SELECT * FROM users WHERE id=? AND active=1", (s["user_id"],))
+        u = one(c, "SELECT * FROM users WHERE id=? AND active=1", (s["user_id"],))
+        if not u:
+            return None
+        idle = IDLE_MINUTES_CLIENT if u["role"] == "client" else IDLE_MINUTES_TEAM
+        now = dt.datetime.now(dt.timezone.utc)
+        seen = s.get("last_seen")
+        if seen:
+            try:
+                last = dt.datetime.strptime(seen, "%Y-%m-%d %H:%M:%S").replace(tzinfo=dt.timezone.utc)
+            except ValueError:
+                last = now
+            if (now - last).total_seconds() > idle * 60:
+                c.execute("DELETE FROM sessions WHERE token_hash=?", (s["token_hash"],))
+                c.commit()
+                return None
+            if (now - last).total_seconds() > 60:
+                c.execute("UPDATE sessions SET last_seen=? WHERE token_hash=?", (utcnow_s(), s["token_hash"]))
+                c.commit()
+        return u
 
     def serve_static(self, path):
         if path in ("/", ""):

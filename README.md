@@ -35,6 +35,14 @@ Until connected, alerts show as "Preview" in Alerts > Emails & WhatsApp. Nothing
 
 ## Safety
 - Passwords are stored scrambled; 10+ characters required; 5 wrong tries locks that login for 10 minutes.
+- **Today** page (opens first): overdue, today, this week, client requests and social posts, each with a tick and a Later button.
+- **Press /** anywhere: search clients, deadlines, meetings and files, or type a line to add it, for example
+  "BTW Palm Trading every month on the 15th" or "call Kasimex tomorrow 10:30". Every add has an Undo.
+- **Files and images** on clients, deadlines and meetings (10 MB each, content is checked). Clients can send and receive files in their portal.
+- **Standard deadlines** per client (BTW, payroll, bookkeeping and more), created in one step, with repeat.
+- **Reports**: on-time rate, team workload, clients, service lines, social media. Export CSV or print to PDF.
+- **Monday week-ahead email** for directors, daily summary for everyone, monthly backup reminder, one-click full backup (needs your password).
+- **Security**: lock-out per visitor, idle logout, login record, HSTS, strict content rules, security emails, upload checks.
 - **Forgot password?** on the login page emails a one-time reset link (valid 30 minutes). Needs Gmail set up in Settings.
 - **Two-step verification**: a 6-digit code from Google or Microsoft Authenticator after the password. Required for
   directors and staff, optional for clients. Everyone gets 10 one-time backup codes. A director can reset someone's
