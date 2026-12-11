@@ -13,6 +13,8 @@ import smtplib, ssl, mimetypes
 mimetypes.add_type("application/manifest+json", ".webmanifest")
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from email.message import EmailMessage
+from email.utils import formataddr, make_msgid, formatdate
+import html as htmllib
 from zoneinfo import ZoneInfo
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -33,6 +35,18 @@ IDLE_MINUTES_TEAM = int(os.environ.get("HUB_IDLE_MINUTES", "480") or 480)
 IDLE_MINUTES_CLIENT = 120
 SESSION_DAYS = 7
 MAX_UPLOAD = 10 * 1024 * 1024  # 10 MB per file
+# Secrets for sending, kept in Render > Environment instead of on the disk. When set, they win over Settings.
+ENV_GMAIL_ADDRESS = os.environ.get("HUB_GMAIL_ADDRESS", "").strip().lower()
+ENV_GMAIL_PW = os.environ.get("HUB_GMAIL_APP_PASSWORD", "").strip()
+ENV_WA_TOKEN = os.environ.get("HUB_WA_ACCESS_TOKEN", "").strip()
+# Client email caps, well under Google's 2,000 a day, so the mailbox is never blocked for 24 hours.
+CLIENT_MAIL_DAY = int(os.environ.get("HUB_CLIENT_MAIL_DAY", "300") or 300)
+CLIENT_MAIL_HOUR = int(os.environ.get("HUB_CLIENT_MAIL_HOUR", "30") or 30)
+ONEOFF_PER_USER_HOUR = 20
+WELCOME_HOURS = 72
+# Automatic client reminders only go out between these hours (Suriname time), default 07:00-20:00.
+_hrs = re.fullmatch(r"\s*(\d{1,2})\s*-\s*(\d{1,2})\s*", os.environ.get("HUB_CLIENT_MAIL_HOURS", "7-20"))
+CLIENT_DAY_START, CLIENT_DAY_END = (int(_hrs.group(1)), int(_hrs.group(2))) if _hrs else (7, 20)
 UPLOAD_QUOTA = int(os.environ.get("HUB_UPLOAD_QUOTA_MB", "700")) * 1024 * 1024  # all files together (the Render disk is 1 GB)
 try:
     import segno  # optional: draws the QR code for authenticator apps
@@ -52,6 +66,40 @@ PLATFORMS = ["Facebook", "Instagram", "Both"]
 LANGS = ["EN", "NL", "Both"]
 POST_STATUS = ["idea", "draft", "approved", "posted"]
 ROLES = ["director", "staff", "client"]
+# Update 4: the starting list of industries (staff can add more from the client form; nothing is ever removed).
+DEFAULT_INDUSTRIES = ["Retail", "Banking / Finance", "Mining", "Construction", "Hospitality", "Healthcare", "Oil and Gas",
+                      "Education", "Transport / Logistics", "Agriculture", "IT", "Other"]
+# Update 4: what a role can be allowed to do. Directors can always do everything (so nobody can lock the office out),
+# and only directors manage logins, roles and company settings.
+PERMISSIONS = [
+    ("clients_edit", "Add and edit clients, contacts and industries"),
+    ("email_clients", "Send one-off emails to clients"),
+    ("items_edit", "Add, edit and tick off deadlines and tasks"),
+    ("items_delete", "Delete deadlines and tasks"),
+    ("meetings_edit", "Schedule and edit meetings"),
+    ("social_edit", "Add and edit social media posts and images"),
+    ("social_approve", "Approve social posts and mark them as posted"),
+    ("files_upload", "Upload, rename and delete files"),
+    ("shared_todos", "Add to and tick off the shared to-do list"),
+    ("reports_view", "See reports"),
+    ("activity_view", "See the activity record"),
+]
+PERM_KEYS = [p[0] for p in PERMISSIONS]
+DEFAULT_ROLES = [
+    # key, name, permissions
+    ("manager", "Manager", PERM_KEYS),
+    ("account_manager", "Account Manager", ["clients_edit", "email_clients", "items_edit", "items_delete", "meetings_edit",
+                                            "social_edit", "files_upload", "shared_todos", "reports_view"]),
+    # Staff keeps what staff could always do (including one-off client emails), except deleting, approving posts and the activity record.
+    ("staff", "Staff", ["clients_edit", "email_clients", "items_edit", "meetings_edit", "social_edit", "files_upload",
+                        "shared_todos", "reports_view"]),
+    ("readonly", "Read-only", ["reports_view"]),
+]
+# Social media workflow: who picks a post up at each stage, and how many days that stage may take (counted from the day the post
+# reaches it). Directors can change both on the Social media page. "posted" is the end, so it has no deadline.
+SOCIAL_STAGES = ["idea", "draft", "approved", "posted"]
+DEFAULT_SOCIAL_FLOW = {"idea": {"user_id": None, "days": 3}, "draft": {"user_id": None, "days": 2},
+                       "approved": {"user_id": None, "days": 2}, "posted": {"user_id": None, "days": None}}
 
 DEFAULT_CONFIG = {
     "port": 8080,
@@ -61,7 +109,8 @@ DEFAULT_CONFIG = {
     "digest_hour": 7,
     "digest_minute": 30,
     "secure_cookies": False,
-    "gmail": {"enabled": False, "address": "", "app_password": ""},
+    "gmail": {"enabled": False, "address": "", "app_password": "", "from_address": "",
+              "from_name": "TaskUs Corporate Services", "reply_to": ""},
     "whatsapp": {"enabled": False, "phone_number_id": "", "access_token": "", "template_name": "",
                  "template_language": "en"},
 }
@@ -86,7 +135,27 @@ def load_config():
         except Exception as e:
             print("Warning: could not read config.json:", e)
     CONFIG = cfg
+    # A secret set on Render replaces the copy on the disk, which is then wiped.
+    if ENV_GMAIL_PW and CONFIG["gmail"].get("app_password"):
+        CONFIG["gmail"]["app_password"] = ""
+    if ENV_WA_TOKEN and CONFIG["whatsapp"].get("access_token"):
+        CONFIG["whatsapp"]["access_token"] = ""
     save_config()
+
+
+def gmail_login():
+    """(login address, app password) - Render environment first, then Settings."""
+    g = CONFIG["gmail"]
+    return (ENV_GMAIL_ADDRESS or g.get("address") or ""), (ENV_GMAIL_PW or g.get("app_password") or "")
+
+
+def gmail_ready():
+    a, p = gmail_login()
+    return bool(CONFIG["gmail"].get("enabled") and a and p)
+
+
+def wa_token():
+    return ENV_WA_TOKEN or CONFIG["whatsapp"].get("access_token") or ""
 
 
 def save_config():
@@ -173,6 +242,14 @@ CREATE TABLE IF NOT EXISTS login_challenges(token_hash TEXT PRIMARY KEY, user_id
 CREATE INDEX IF NOT EXISTS idx_items_due ON items(due_date, status);
 CREATE INDEX IF NOT EXISTS idx_items_client ON items(client_id);
 CREATE INDEX IF NOT EXISTS idx_notif_user ON notifications(user_id, read);
+CREATE TABLE IF NOT EXISTS item_assignees(item_id INTEGER NOT NULL, user_id INTEGER NOT NULL, PRIMARY KEY(item_id, user_id));
+CREATE INDEX IF NOT EXISTS idx_item_assignees_user ON item_assignees(user_id);
+CREATE TABLE IF NOT EXISTS todos(
+  id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, shared INTEGER DEFAULT 0, title TEXT NOT NULL, due_date TEXT,
+  done INTEGER DEFAULT 0, done_at TEXT, done_by INTEGER, created TEXT);
+CREATE INDEX IF NOT EXISTS idx_todos_user ON todos(user_id, shared, done);
+CREATE TABLE IF NOT EXISTS industries(name TEXT PRIMARY KEY COLLATE NOCASE, created TEXT);
+CREATE TABLE IF NOT EXISTS roles(key TEXT PRIMARY KEY, name TEXT NOT NULL, perms TEXT DEFAULT '[]', builtin INTEGER DEFAULT 0, created TEXT);
 """
 
 
@@ -196,6 +273,32 @@ def one(c, sql, args=()):
 USER_COLUMNS_ADDED = [("totp_secret", "TEXT DEFAULT ''"), ("totp_pending", "TEXT DEFAULT ''"),
                       ("totp_enabled", "INTEGER DEFAULT 0"), ("totp_last", "INTEGER DEFAULT 0"),
                       ("backup_codes", "TEXT DEFAULT '[]'")]
+# Columns added later; init_db adds any that an older database is missing, keeping all data.
+LATER_COLUMNS = {
+    "clients": [("language", "TEXT DEFAULT 'NL'"), ("email_ok", "INTEGER DEFAULT 0"),
+                ("email_ok_note", "TEXT DEFAULT ''"), ("unsub_token", "TEXT DEFAULT ''")],
+    "meetings": [("notify_client", "INTEGER DEFAULT 0"), ("client_invite", "TEXT DEFAULT ''")],
+    "alert_log": [("client_id", "INTEGER"), ("kind", "TEXT DEFAULT ''"), ("payload", "TEXT DEFAULT ''")],
+    "users": [("role_key", "TEXT DEFAULT ''")],
+    "posts": [("stage_due", "TEXT"), ("stage_due_manual", "INTEGER DEFAULT 0")],
+}
+
+
+def upgrade4(c):
+    """Update 4 start-up steps. Only adds rows that are missing; never changes or removes anything that is already there."""
+    now = utcnow_s()
+    for name in DEFAULT_INDUSTRIES:
+        c.execute("INSERT OR IGNORE INTO industries(name,created) VALUES(?,?)", (name, now))
+    # Industries already typed on clients stay available in the list.
+    for r in c.execute("SELECT DISTINCT TRIM(industry) n FROM clients WHERE TRIM(COALESCE(industry,''))!=''").fetchall():
+        c.execute("INSERT OR IGNORE INTO industries(name,created) VALUES(?,?)", (r["n"][:80], now))
+    for key, name, perms in DEFAULT_ROLES:
+        c.execute("INSERT OR IGNORE INTO roles(key,name,perms,builtin,created) VALUES(?,?,?,1,?)", (key, name, json.dumps(perms), now))
+    # Staff logins made before roles existed keep everything they could already do (Manager). Directors stay full admins.
+    c.execute("UPDATE users SET role_key='manager' WHERE role='staff' AND COALESCE(role_key,'')=''")
+    # Each deadline's single owner becomes its first assignee (the owner always counts as assigned, so this is only a tidy copy).
+    c.execute("""INSERT OR IGNORE INTO item_assignees(item_id,user_id)
+                 SELECT id, owner_id FROM items WHERE owner_id IS NOT NULL""")
 
 
 def init_db():
@@ -207,6 +310,13 @@ def init_db():
             c.execute("ALTER TABLE users ADD COLUMN %s %s" % (col, decl))
     if "last_seen" not in {r["name"] for r in c.execute("PRAGMA table_info(sessions)").fetchall()}:
         c.execute("ALTER TABLE sessions ADD COLUMN last_seen TEXT")
+    for table, cols in LATER_COLUMNS.items():
+        have = {r["name"] for r in c.execute("PRAGMA table_info(%s)" % table).fetchall()}
+        for col, decl in cols:
+            if col not in have:
+                c.execute("ALTER TABLE %s ADD COLUMN %s %s" % (table, col, decl))
+    c.execute("CREATE INDEX IF NOT EXISTS idx_alert_log_client ON alert_log(client_id, status, created)")
+    upgrade4(c)
     c.commit()
     c.close()
 
@@ -521,28 +631,63 @@ def dispatch(user_id, subject, body):
         c.close()
 
 
-def _log_delivery(c, uid, channel, to, subject, body, status, error=""):
-    c.execute("INSERT INTO alert_log(user_id,channel,to_addr,subject,body,status,error,created) VALUES(?,?,?,?,?,?,?,?)",
-              (uid, channel, to, subject[:200], body[:3000], status, error[:300], utcnow_s()))
+def _log_delivery(c, uid, channel, to, subject, body, status, error="", client_id=None, kind="", payload=""):
+    cur = c.execute("""INSERT INTO alert_log(user_id,channel,to_addr,subject,body,status,error,created,client_id,kind,payload)
+                       VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
+                    (uid, channel, to[:300], subject[:200], body[:3000], status, error[:300], utcnow_s(), client_id, kind, payload))
+    return cur.lastrowid
+
+
+def _hdr(v):
+    """Header values never carry line breaks (blocks header injection)."""
+    return re.sub(r"[\r\n]+", " ", str(v or "")).strip()
+
+
+def build_mail(to_list, subject, text, html=None, reply_to=None, from_name=None, ics=None, ics_method="REQUEST"):
+    g = CONFIG["gmail"]
+    login, _ = gmail_login()
+    sender = g.get("from_address") or login
+    msg = EmailMessage()
+    msg["From"] = formataddr((_hdr(from_name or "TaskUs Hub"), sender))
+    msg["To"] = ", ".join(_hdr(t) for t in to_list)
+    msg["Subject"] = _hdr(subject)
+    msg["Date"] = formatdate(localtime=False)
+    msg["Message-ID"] = make_msgid(domain=(sender.split("@")[-1] or "taskus-hub"))
+    if reply_to:
+        msg["Reply-To"] = _hdr(reply_to)
+    msg.set_content(text)
+    if html:
+        msg.add_alternative(html, subtype="html")
+    if ics:
+        msg.add_attachment(ics.encode(), maintype="text", subtype="calendar", filename="invite.ics",
+                           params={"method": ics_method, "charset": "utf-8"})
+    return msg
+
+
+TEST_SMTP = os.environ.get("HUB_TEST_SMTP", "").strip()  # automatic tests only: host:port of a local mail catcher
+
+
+def smtp_send(msg):
+    login, pw = gmail_login()
+    if TEST_SMTP:
+        h, _, p = TEST_SMTP.partition(":")
+        with smtplib.SMTP(h, int(p), timeout=10) as s:
+            s.send_message(msg)
+        return
+    ctx = ssl.create_default_context()
+    with smtplib.SMTP_SSL("smtp.gmail.com", 465, context=ctx, timeout=20) as s:
+        s.login(login, pw.replace(" ", ""))
+        s.send_message(msg)
 
 
 def send_email(c, u, subject, body, log_body=None):
-    g = CONFIG["gmail"]
     shown = body if log_body is None else log_body  # what the alert record keeps (never a reset link)
-    if not (g["enabled"] and g["address"] and g["app_password"]):
+    if not gmail_ready():
         _log_delivery(c, u["id"], "email", u["email"], subject, shown, "preview",
                       "Gmail is not connected yet - message shown here instead of being sent")
         return "preview"
     try:
-        msg = EmailMessage()
-        msg["From"] = "TaskUs Hub <%s>" % g["address"]
-        msg["To"] = u["email"]
-        msg["Subject"] = subject
-        msg.set_content(body)
-        ctx = ssl.create_default_context()
-        with smtplib.SMTP_SSL("smtp.gmail.com", 465, context=ctx, timeout=20) as s:
-            s.login(g["address"], g["app_password"].replace(" ", ""))
-            s.send_message(msg)
+        smtp_send(build_mail([u["email"]], subject, body))
         _log_delivery(c, u["id"], "email", u["email"], subject, shown, "sent")
         return "sent"
     except Exception as e:
@@ -550,10 +695,145 @@ def send_email(c, u, subject, body, log_body=None):
         return "failed"
 
 
+# ----- email to clients
+# welcome: portal login link (always allowed, not capped). oneoff: written by staff (allowed, capped).
+# invite/update/cancel/reminder: meeting emails - only when the client has allowed email, capped.
+CLIENT_AUTO_KINDS = ("invite", "update", "cancel", "reminder")
+CLIENT_KINDS = CLIENT_AUTO_KINDS + ("welcome", "oneoff")
+NL_DAYS = ["maandag", "dinsdag", "woensdag", "donderdag", "vrijdag", "zaterdag", "zondag"]
+NL_MONTHS = ["januari", "februari", "maart", "april", "mei", "juni", "juli", "augustus", "september",
+             "oktober", "november", "december"]
+
+
+def long_date(d, lang):
+    if lang == "EN":
+        return d.strftime("%A %d %B %Y").replace(" 0", " ")
+    return "%s %d %s %d" % (NL_DAYS[d.weekday()], d.day, NL_MONTHS[d.month - 1], d.year)
+
+
+def public_base():
+    return PUBLIC_URL or lan_urls()[0]
+
+
+def client_unsub_link(c, client_id):
+    cl = one(c, "SELECT unsub_token FROM clients WHERE id=?", (client_id,))
+    tok = (cl or {}).get("unsub_token") or ""
+    if not tok:
+        tok = secrets.token_urlsafe(24)
+        c.execute("UPDATE clients SET unsub_token=? WHERE id=?", (tok, client_id))
+    return "%s/#/unsubscribe/%s" % (public_base(), tok)
+
+
+def client_footer(c, cl, kind):
+    lang = cl.get("language") or "NL"
+    if kind in CLIENT_AUTO_KINDS:
+        link = client_unsub_link(c, cl["id"])
+        if lang == "EN":
+            return "You receive this because %s is a client of TaskUs Corporate Services N.V. Stop these emails: %s" % (cl["name"], link)
+        return "U ontvangt dit omdat %s klant is van TaskUs Corporate Services N.V. Geen herinneringen meer ontvangen: %s" % (cl["name"], link)
+    return "TaskUs Corporate Services N.V. - Paramaribo, Suriname"
+
+
+def mail_html(text, footer):
+    esc = htmllib.escape(text)
+    esc = re.sub(r"(https?://[^\s<]+)", r'<a href="\1" style="color:#1B8A8F">\1</a>', esc)
+    foot = re.sub(r"(https?://[^\s<]+)", r'<a href="\1" style="color:#6B8490">\1</a>', htmllib.escape(footer))
+    return ('<!DOCTYPE html><html><body style="margin:0;background:#F4F9F9">'
+            '<div style="font-family:Arial,Helvetica,sans-serif;max-width:600px;margin:0 auto;background:#fff;color:#3A4F58">'
+            '<div style="background:#113D4B;color:#fff;padding:16px 22px;font-size:18px;font-weight:bold">'
+            'TaskUs Corporate Services <span style="color:#E8A33D">N.V.</span></div>'
+            '<div style="padding:22px;font-size:15px;line-height:1.55;white-space:pre-wrap">%s</div>'
+            '<div style="padding:14px 22px 20px;font-size:12px;color:#6B8490;border-top:1px solid #DCE7E9">%s</div>'
+            '</div></body></html>') % (esc, foot)
+
+
+def client_mail_counts(c):
+    hour = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=1)).strftime("%Y-%m-%d %H:%M:%S")
+    day = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=24)).strftime("%Y-%m-%d %H:%M:%S")
+    q = "SELECT COUNT(*) n FROM alert_log WHERE client_id IS NOT NULL AND kind!='welcome' AND status='sent' AND created>=?"
+    return one(c, q, (hour,))["n"], one(c, q, (day,))["n"]
+
+
+def under_client_caps(c):
+    h, d = client_mail_counts(c)
+    return h < CLIENT_MAIL_HOUR and d < CLIENT_MAIL_DAY
+
+
+def clean_recipients(to_list):
+    out = []
+    for t in to_list or []:
+        t = str(t or "").strip().lower()
+        if EMAIL_RE.match(t) and t not in out and len(t) <= 120:
+            out.append(t)
+    return out[:10]
+
+
+def send_client_mail(c, client_id, to_list, subject, text, kind, user_id=None, ics=None, ics_method="REQUEST",
+                     log_body=None):
+    """Sends one email to a client (or holds it). Returns sent / failed / preview / queued / skipped."""
+    cl = one(c, "SELECT * FROM clients WHERE id=?", (client_id,))
+    to_list = clean_recipients(to_list)
+    shown = text if log_body is None else log_body
+    if not cl or not to_list:
+        _log_delivery(c, user_id, "email", ", ".join(to_list), subject, shown, "skipped", "No valid email address", client_id, kind)
+        return "skipped"
+    if kind in CLIENT_AUTO_KINDS and not cl["email_ok"]:
+        _log_delivery(c, user_id, "email", ", ".join(to_list), subject, shown, "skipped",
+                      "This client has not allowed email (tick it on the client page)", client_id, kind)
+        return "skipped"
+    footer = client_footer(c, cl, kind)
+    full = text + "\n\n--\n" + footer
+    reply_to = CONFIG["gmail"].get("reply_to") or None
+    if not gmail_ready():
+        _log_delivery(c, user_id, "email", ", ".join(to_list), subject, shown, "preview",
+                      "Gmail is not connected yet - message shown here instead of being sent", client_id, kind)
+        return "preview"
+    if kind != "welcome" and not under_client_caps(c):
+        payload = json.dumps({"to": to_list, "subject": subject, "text": full, "footer": footer, "ics": ics or "",
+                              "ics_method": ics_method})
+        _log_delivery(c, user_id, "email", ", ".join(to_list), subject, shown, "queued",
+                      "Sending limit reached (%d an hour, %d a day) - goes out automatically when there is room"
+                      % (CLIENT_MAIL_HOUR, CLIENT_MAIL_DAY), client_id, kind, payload)
+        return "queued"
+    try:
+        smtp_send(build_mail(to_list, subject, full, mail_html(text, footer), reply_to,
+                             CONFIG["gmail"].get("from_name") or "TaskUs Corporate Services", ics, ics_method))
+        _log_delivery(c, user_id, "email", ", ".join(to_list), subject, shown, "sent", "", client_id, kind)
+        return "sent"
+    except Exception as e:
+        _log_delivery(c, user_id, "email", ", ".join(to_list), subject, shown, "failed", str(e), client_id, kind)
+        return "failed"
+
+
+def flush_client_queue(c):
+    """Sends held client emails once there is room under the caps again."""
+    sent = 0
+    if not gmail_ready():
+        return 0
+    for r in rows(c, "SELECT * FROM alert_log WHERE status='queued' ORDER BY id LIMIT 50"):
+        if not under_client_caps(c):
+            break
+        try:
+            p = json.loads(r["payload"] or "{}")
+            text = p["text"]
+            body_only = text.rsplit("\n\n--\n", 1)[0]
+            smtp_send(build_mail(p["to"], p["subject"], text, mail_html(body_only, p.get("footer", "")),
+                                 CONFIG["gmail"].get("reply_to") or None,
+                                 CONFIG["gmail"].get("from_name") or "TaskUs Corporate Services",
+                                 p.get("ics") or None, p.get("ics_method") or "REQUEST"))
+            c.execute("UPDATE alert_log SET status='sent', error='', payload='', created=? WHERE id=?", (utcnow_s(), r["id"]))
+            sent += 1
+        except Exception as e:
+            c.execute("UPDATE alert_log SET status='failed', error=?, payload='' WHERE id=?", (str(e)[:300], r["id"]))
+        c.commit()
+    return sent
+
+
 def send_whatsapp(c, u, body):
     w = CONFIG["whatsapp"]
     to = digits(u["whatsapp"])
-    if not (w["enabled"] and w["phone_number_id"] and w["access_token"]):
+    token = wa_token()
+    if not (w["enabled"] and w["phone_number_id"] and token):
         _log_delivery(c, u["id"], "whatsapp", "+" + to, "", body, "preview",
                       "WhatsApp is not connected yet - message shown here instead of being sent")
         return "preview"
@@ -570,7 +850,7 @@ def send_whatsapp(c, u, body):
         req = urllib.request.Request(
             "https://graph.facebook.com/v19.0/%s/messages" % w["phone_number_id"],
             data=json.dumps(payload).encode(), method="POST",
-            headers={"Authorization": "Bearer " + w["access_token"], "Content-Type": "application/json"})
+            headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"})
         with urllib.request.urlopen(req, timeout=20) as r:
             r.read()
         _log_delivery(c, u["id"], "whatsapp", "+" + to, "", body, "sent")
@@ -600,8 +880,11 @@ def run_alerts():
         days = sorted({int(x) for x in CONFIG.get("reminder_days", [7, 3, 1, 0])}, reverse=True)
         directors = [r["id"] for r in c.execute("SELECT id FROM users WHERE role='director' AND active=1")]
 
-        for it in rows(c, """SELECT i.*, c.name AS client_name FROM items i LEFT JOIN clients c ON c.id=i.client_id
-                             WHERE i.status!='done'"""):
+        open_items = rows(c, """SELECT i.*, c.name AS client_name FROM items i LEFT JOIN clients c ON c.id=i.client_id
+                             WHERE i.status!='done'""")
+        with_assignees(c, open_items)
+        for it in open_items:
+            people = it["assignee_ids"] or [None]
             due = dt.date.fromisoformat(it["due_date"])
             left = (due - today).days
             who = (" for " + it["client_name"]) if it["client_name"] else ""
@@ -617,16 +900,18 @@ def run_alerts():
                 key = "item:%d:%s:d%d" % (it["id"], it["due_date"], left)
                 if it["priority"] == "high" and left <= 1:
                     urgent = True
-                created += notify(c, it["owner_id"], "due", msg, link, urgent, key)
+                for uid in people:
+                    created += notify(c, uid, "due", msg, link, urgent, key)
             elif left < 0:
                 msg = "OVERDUE by %d day%s - %s (was due %s)" % (-left, "" if left == -1 else "s", label, fmt_d(it["due_date"]))
-                created += notify(c, it["owner_id"], "overdue", msg, link, left == -1,
-                                  "item:%d:%s:over:%s" % (it["id"], it["due_date"], today.isoformat()))
+                for uid in people:
+                    created += notify(c, uid, "overdue", msg, link, left == -1,
+                                      "item:%d:%s:over:%s" % (it["id"], it["due_date"], today.isoformat()))
                 if left == -1 or left == -3:
-                    owner = one(c, "SELECT name FROM users WHERE id=?", (it["owner_id"],))
-                    esc = "Overdue (%s) - %s - owner: %s" % (fmt_d(it["due_date"]), label, owner["name"] if owner else "unassigned")
+                    names = ", ".join(a["name"] for a in it["assignees"]) or "unassigned"
+                    esc = "Overdue (%s) - %s - owner: %s" % (fmt_d(it["due_date"]), label, names)
                     for d in directors:
-                        if d != it["owner_id"]:
+                        if d not in people:
                             created += notify(c, d, "overdue", esc, link, False,
                                               "item:%d:%s:esc%d" % (it["id"], it["due_date"], -left))
 
@@ -663,6 +948,22 @@ def run_alerts():
             elif left < 0:
                 created += notify(c, p["owner_id"], "social", "Social post missed its date (%s): %s" % (fmt_d(p["scheduled_date"]), p["title"]),
                                   "#/social", False, "post:%d:%s:late:%s" % (p["id"], p["scheduled_date"], today.isoformat()))
+        # Social workflow: each stage has a deadline (update 4). Remind the person who has the post on the day, and when it is late.
+        for p in rows(c, "SELECT * FROM posts WHERE status!='posted' AND stage_due IS NOT NULL AND stage_due!=''"):
+            left = (dt.date.fromisoformat(p["stage_due"]) - today).days
+            stage = {"idea": "write the draft", "draft": "approve it", "approved": "post it"}.get(p["status"], "move it on")
+            if left == 0:
+                created += notify(c, p["owner_id"], "social", "Social post stage due today (%s - %s): %s" % (p["status"], stage, p["title"]),
+                                  "#/social", False, "poststage:%d:%s:%s:today" % (p["id"], p["status"], p["stage_due"]))
+            elif left < 0:
+                created += notify(c, p["owner_id"], "social", "Social post stage is %d day%s late (%s - %s): %s" % (
+                    -left, "" if left == -1 else "s", p["status"], stage, p["title"]), "#/social", False,
+                    "poststage:%d:%s:%s:late:%s" % (p["id"], p["status"], p["stage_due"], today.isoformat()))
+        c.commit()
+
+        # Client emails: meeting reminders 24 hours before, and anything held back by the sending limit.
+        created += client_meeting_reminders(c)
+        flush_client_queue(c)
         c.commit()
 
         # Monday: week-ahead report for the directors. The 1st of the month: backup reminder.
@@ -710,12 +1011,12 @@ def build_digest(c, u, today):
     t0 = today.isoformat()
     t3 = (today + dt.timedelta(days=3)).isoformat()
     over = rows(c, """SELECT i.title,i.due_date,cl.name cn FROM items i LEFT JOIN clients cl ON cl.id=i.client_id
-                      WHERE i.owner_id=? AND i.status!='done' AND i.due_date<? ORDER BY i.due_date""", (u["id"], t0))
+                      WHERE %s AND i.status!='done' AND i.due_date<? ORDER BY i.due_date""" % asg("?"), (u["id"], u["id"], t0))
     tod = rows(c, """SELECT i.title,cl.name cn FROM items i LEFT JOIN clients cl ON cl.id=i.client_id
-                     WHERE i.owner_id=? AND i.status!='done' AND i.due_date=?""", (u["id"], t0))
+                     WHERE %s AND i.status!='done' AND i.due_date=?""" % asg("?"), (u["id"], u["id"], t0))
     soon = rows(c, """SELECT i.title,i.due_date,cl.name cn FROM items i LEFT JOIN clients cl ON cl.id=i.client_id
-                      WHERE i.owner_id=? AND i.status!='done' AND i.due_date>? AND i.due_date<=? ORDER BY i.due_date""",
-                (u["id"], t0, t3))
+                      WHERE %s AND i.status!='done' AND i.due_date>? AND i.due_date<=? ORDER BY i.due_date""" % asg("?"),
+                (u["id"], u["id"], t0, t3))
     meets = [m for m in rows(c, """SELECT m.*, cl.name cn FROM meetings m LEFT JOIN clients cl ON cl.id=m.client_id
                                    WHERE m.status='scheduled' AND substr(m.start,1,10)=? ORDER BY m.start""", (t0,))
              if u["id"] in json.loads(m["attendee_ids"] or "[]") or m["owner_id"] == u["id"]]
@@ -807,7 +1108,7 @@ def build_ics(c, u):
          "REFRESH-INTERVAL;VALUE=DURATION:PT1H", "X-PUBLISHED-TTL:PT1H"]
     horizon = (today_local() - dt.timedelta(days=30)).isoformat()
     for it in rows(c, """SELECT i.*, cl.name cn FROM items i LEFT JOIN clients cl ON cl.id=i.client_id
-                         WHERE i.owner_id=? AND i.status!='done' AND i.due_date>=?""", (u["id"], horizon)):
+                         WHERE %s AND i.status!='done' AND i.due_date>=?""" % asg("?"), (u["id"], u["id"], horizon)):
         d = dt.date.fromisoformat(it["due_date"])
         L += ["BEGIN:VEVENT", "UID:item-%d@taskus-hub" % it["id"], "DTSTAMP:" + stamp,
               "DTSTART;VALUE=DATE:" + d.strftime("%Y%m%d"), "DTEND;VALUE=DATE:" + (d + dt.timedelta(days=1)).strftime("%Y%m%d"),
@@ -839,13 +1140,37 @@ def build_ics(c, u):
 ROUTES = []
 
 
-def route(method, pattern, roles=("director", "staff")):
+def route(method, pattern, roles=("director", "staff"), perm=None):
     rx = re.compile("^" + pattern + "$")
 
     def deco(fn):
+        fn.perm = perm
         ROUTES.append((method, rx, fn, roles))
         return fn
     return deco
+
+
+def user_perms(c, u):
+    """The permission keys of a login. Directors always have all of them; clients have none (they only use their portal)."""
+    if not u or u["role"] == "client":
+        return []
+    if u["role"] == "director":
+        return list(PERM_KEYS)
+    r = one(c, "SELECT perms FROM roles WHERE key=?", (u.get("role_key") or "staff",))
+    if not r:
+        r = one(c, "SELECT perms FROM roles WHERE key='staff'")
+    try:
+        return [p for p in json.loads(r["perms"] if r else "[]") if p in PERM_KEYS]
+    except ValueError:
+        return []
+
+
+PERM_LABEL = dict(PERMISSIONS)
+
+
+def need_perm(ctx, perm):
+    if perm not in user_perms(ctx.c, ctx.user):
+        raise ApiError(403, "Your role does not allow this (%s). Ask a director." % PERM_LABEL.get(perm, perm).lower())
 
 
 class Ctx:
@@ -1059,8 +1384,9 @@ def r_pw_reset(ctx):
     h, s = hash_pw(new)
     ctx.c.execute("UPDATE users SET pw_hash=?, pw_salt=?, must_change=0 WHERE id=?", (h, s, u["id"]))
     ctx.c.execute("UPDATE pw_resets SET used=1 WHERE user_id=?", (u["id"],))
-    security_mail(u["id"], "Your TaskUs Hub password was reset",
-                  "Your password was reset with an emailed link. If this was not you, ask a director to reset your password at once.")
+    if not (u["role"] == "client" and u["must_change"]):  # a client's first password from the welcome email needs no warning
+        security_mail(u["id"], "Your TaskUs Hub password was reset",
+                      "Your password was reset with an emailed link. If this was not you, ask a director to reset your password at once.")
     ctx.c.execute("DELETE FROM sessions WHERE user_id=?", (u["id"],))
     ctx.c.execute("DELETE FROM login_challenges WHERE user_id=?", (u["id"],))
     log_act(ctx.c, u["id"], "Reset password with an emailed link")
@@ -1151,6 +1477,10 @@ def r_me(ctx):
         cl = one(ctx.c, "SELECT name FROM clients WHERE id=?", (ctx.user["client_id"],))
         u["client_name"] = cl["name"] if cl else ""
     u["lan_urls"] = lan_urls()
+    u["perms"] = user_perms(ctx.c, ctx.user)
+    u["role_key"] = ctx.user.get("role_key") or ""
+    rk = one(ctx.c, "SELECT name FROM roles WHERE key=?", (u["role_key"],)) if ctx.user["role"] == "staff" else None
+    u["role_name"] = "Director" if ctx.user["role"] == "director" else (rk["name"] if rk else ("Client" if ctx.user["role"] == "client" else "Staff"))
     return u
 
 
@@ -1192,7 +1522,10 @@ def r_cal_token(ctx):
 def r_meta(ctx):
     return {"services": SERVICES, "client_types": CLIENT_TYPES, "client_status": CLIENT_STATUS,
             "users": rows(ctx.c, "SELECT id,name,role,title FROM users WHERE active=1 AND role!='client' ORDER BY name"),
-            "clients": rows(ctx.c, "SELECT id,name,status FROM clients WHERE status!='archived' ORDER BY name"),
+            "clients": rows(ctx.c, "SELECT id,name,status,owner_id,industry FROM clients WHERE status!='archived' ORDER BY name"),
+            "industries": [r["name"] for r in ctx.c.execute("SELECT name FROM industries ORDER BY name COLLATE NOCASE")],
+            "roles": rows(ctx.c, "SELECT key,name FROM roles ORDER BY builtin DESC, CASE key WHEN 'manager' THEN 1 WHEN 'account_manager' THEN 2 WHEN 'staff' THEN 3 WHEN 'readonly' THEN 4 ELSE 5 END, name COLLATE NOCASE"),
+            "social_flow": social_flow(ctx.c),
             "today": today_local().isoformat(), "timezone": CONFIG["timezone"]}
 
 
@@ -1204,16 +1537,50 @@ def client_fields(ctx, existing=None):
         raise ApiError(400, "Invalid service selection")
     return {
         "name": S(b, "name", 120, True), "type": E(b, "type", CLIENT_TYPES, "SME"),
-        "status": E(b, "status", CLIENT_STATUS, "active"), "industry": S(b, "industry", 80),
+        "status": E(b, "status", CLIENT_STATUS, "active"), "industry": industry_name(ctx.c, S(b, "industry", 80)),
         "email": EM(b, "email"), "phone": S(b, "phone", 40), "address": S(b, "address", 200),
         "notes": S(b, "notes", 4000), "owner_id": valid_user_id(ctx.c, I(b, "owner_id")),
+        "language": E(b, "language", ["NL", "EN"], "NL"), "email_ok": B(b, "email_ok"),
     }, list(dict.fromkeys(services))
+
+
+def industry_name(c, name):
+    """Uses the spelling already in the industry list; a new industry typed on a client is added to the list."""
+    name = re.sub(r"\s+", " ", name or "").strip()
+    if not name:
+        return ""
+    r = one(c, "SELECT name FROM industries WHERE name=? COLLATE NOCASE", (name,))
+    if r:
+        return r["name"]
+    c.execute("INSERT INTO industries(name,created) VALUES(?,?)", (name, utcnow_s()))
+    return name
+
+
+@route("GET", r"/api/industries")
+def r_industries(ctx):
+    return [r["name"] for r in ctx.c.execute("SELECT name FROM industries ORDER BY name COLLATE NOCASE")]
+
+
+@route("POST", r"/api/industries", perm="clients_edit")
+def r_industry_new(ctx):
+    name = S(ctx.body, "name", 80, True)
+    existed = one(ctx.c, "SELECT name FROM industries WHERE name=? COLLATE NOCASE", (re.sub(r"\s+", " ", name).strip(),))
+    final = industry_name(ctx.c, name)
+    if not existed:
+        log_act(ctx.c, ctx.user["id"], "Added industry: " + final)
+    return {"name": final, "added": not existed}
+
+
+def consent_note(ctx, allowed):
+    return "%s by %s on %s" % ("Allowed" if allowed else "Turned off", ctx.user["name"], today_local().strftime("%d %b %Y"))
 
 
 @route("GET", r"/api/clients")
 def r_clients(ctx):
     q = (ctx.query.get("q") or [""])[0].strip().lower()
     st = (ctx.query.get("status") or [""])[0]
+    am = (ctx.query.get("owner") or [""])[0]
+    ind = (ctx.query.get("industry") or [""])[0]
     out = rows(ctx.c, """SELECT c.*, u.name AS owner_name,
         (SELECT COUNT(*) FROM items i WHERE i.client_id=c.id AND i.status!='done') AS open_items,
         (SELECT COUNT(*) FROM items i WHERE i.client_id=c.id AND i.status!='done' AND i.due_date<?) AS overdue_items,
@@ -1224,6 +1591,7 @@ def r_clients(ctx):
         svc.setdefault(r["client_id"], []).append(r["service"])
     res = []
     for c in out:
+        c.pop("unsub_token", None)
         c["services"] = svc.get(c["id"], [])
         if st and c["status"] != st:
             continue
@@ -1231,16 +1599,24 @@ def r_clients(ctx):
             continue
         if q and q not in (c["name"] + " " + c["industry"] + " " + c["email"]).lower():
             continue
+        if am == "none" and c["owner_id"]:
+            continue
+        if am.isdigit() and c["owner_id"] != int(am):
+            continue
+        if ind and (c["industry"] or "").lower() != ind.lower():
+            continue
         res.append(c)
     return res
 
 
-@route("POST", r"/api/clients")
+@route("POST", r"/api/clients", perm="clients_edit")
 def r_client_new(ctx):
     f, services = client_fields(ctx)
-    cur = ctx.c.execute("""INSERT INTO clients(name,type,status,industry,email,phone,address,notes,owner_id,created)
-                           VALUES(:name,:type,:status,:industry,:email,:phone,:address,:notes,:owner_id,:created)""",
-                        dict(f, created=utcnow_s()))
+    cur = ctx.c.execute("""INSERT INTO clients(name,type,status,industry,email,phone,address,notes,owner_id,created,
+                           language,email_ok,email_ok_note)
+                           VALUES(:name,:type,:status,:industry,:email,:phone,:address,:notes,:owner_id,:created,
+                           :language,:email_ok,:email_ok_note)""",
+                        dict(f, created=utcnow_s(), email_ok_note=consent_note(ctx, 1) if f["email_ok"] else ""))
     cid = cur.lastrowid
     for s in services:
         ctx.c.execute("INSERT INTO client_services VALUES(?,?)", (cid, s))
@@ -1253,23 +1629,32 @@ def r_client(ctx, id):
     c = one(ctx.c, "SELECT c.*, u.name owner_name FROM clients c LEFT JOIN users u ON u.id=c.owner_id WHERE c.id=?", (id,))
     if not c:
         raise ApiError(404, "Client not found")
+    c.pop("unsub_token", None)
     c["services"] = [r["service"] for r in ctx.c.execute("SELECT service FROM client_services WHERE client_id=? ORDER BY service", (id,))]
+    c["email_ready"] = gmail_ready()
     c["contacts"] = rows(ctx.c, "SELECT * FROM contacts WHERE client_id=? ORDER BY is_primary DESC, name", (id,))
     c["items"] = rows(ctx.c, """SELECT i.*, u.name owner_name FROM items i LEFT JOIN users u ON u.id=i.owner_id
                                 WHERE i.client_id=? ORDER BY (i.status='done'), i.due_date LIMIT 200""", (id,))
+    with_assignees(ctx.c, c["items"])
     c["meetings"] = rows(ctx.c, "SELECT * FROM meetings WHERE client_id=? ORDER BY start DESC LIMIT 50", (id,))
     if ctx.user["role"] == "director":
-        c["portal_users"] = rows(ctx.c, "SELECT id,name,email,active FROM users WHERE client_id=? AND role='client'", (id,))
+        c["portal_users"] = rows(ctx.c, "SELECT id,name,email,active,must_change FROM users WHERE client_id=? AND role='client'", (id,))
     return c
 
 
-@route("PUT", r"/api/clients/(?P<id>\d+)")
+@route("PUT", r"/api/clients/(?P<id>\d+)", perm="clients_edit")
 def r_client_edit(ctx, id):
-    if not one(ctx.c, "SELECT id FROM clients WHERE id=?", (id,)):
+    old = one(ctx.c, "SELECT * FROM clients WHERE id=?", (id,))
+    if not old:
         raise ApiError(404, "Client not found")
     f, services = client_fields(ctx)
+    note = old["email_ok_note"] or ""
+    if bool(f["email_ok"]) != bool(old["email_ok"]):
+        note = consent_note(ctx, f["email_ok"])
+        log_act(ctx.c, ctx.user["id"], "Email to client %s: %s" % (f["name"], note.lower()))
     ctx.c.execute("""UPDATE clients SET name=:name,type=:type,status=:status,industry=:industry,email=:email,phone=:phone,
-                     address=:address,notes=:notes,owner_id=:owner_id WHERE id=:id""", dict(f, id=id))
+                     address=:address,notes=:notes,owner_id=:owner_id,language=:language,email_ok=:email_ok,
+                     email_ok_note=:email_ok_note WHERE id=:id""", dict(f, id=id, email_ok_note=note))
     ctx.c.execute("DELETE FROM client_services WHERE client_id=?", (id,))
     for s in services:
         ctx.c.execute("INSERT INTO client_services VALUES(?,?)", (id, s))
@@ -1277,7 +1662,7 @@ def r_client_edit(ctx, id):
     return {"ok": True}
 
 
-@route("POST", r"/api/clients/(?P<id>\d+)/contacts")
+@route("POST", r"/api/clients/(?P<id>\d+)/contacts", perm="clients_edit")
 def r_contact_new(ctx, id):
     if not one(ctx.c, "SELECT id FROM clients WHERE id=?", (id,)):
         raise ApiError(404, "Client not found")
@@ -1290,7 +1675,7 @@ def r_contact_new(ctx, id):
     return {"id": cur.lastrowid}
 
 
-@route("PUT", r"/api/contacts/(?P<id>\d+)")
+@route("PUT", r"/api/contacts/(?P<id>\d+)", perm="clients_edit")
 def r_contact_edit(ctx, id):
     ct = one(ctx.c, "SELECT * FROM contacts WHERE id=?", (id,))
     if not ct:
@@ -1304,7 +1689,7 @@ def r_contact_edit(ctx, id):
     return {"ok": True}
 
 
-@route("DELETE", r"/api/contacts/(?P<id>\d+)")
+@route("DELETE", r"/api/contacts/(?P<id>\d+)", perm="clients_edit")
 def r_contact_del(ctx, id):
     ctx.c.execute("DELETE FROM contacts WHERE id=?", (id,))
     return {"ok": True}
@@ -1321,13 +1706,187 @@ def r_portal_user(ctx, id):
         raise ApiError(400, "That email already has a login")
     pw = temp_password()
     h, s = hash_pw(pw)
-    ctx.c.execute("""INSERT INTO users(name,email,role,pw_hash,pw_salt,must_change,client_id,created)
+    cur = ctx.c.execute("""INSERT INTO users(name,email,role,pw_hash,pw_salt,must_change,client_id,created)
                      VALUES(?,?,?,?,?,1,?,?)""", (name, email, "client", h, s, id, utcnow_s()))
     log_act(ctx.c, ctx.user["id"], "Created client login for %s (%s)" % (cl["name"], email))
-    return {"email": email, "temp_password": pw}
+    welcome = "off"
+    if B(ctx.body, "send_welcome", 1):
+        welcome = queue_welcome(ctx, cur.lastrowid)
+    return {"email": email, "temp_password": pw, "welcome": welcome}
+
+
+# ----- portal welcome email: a link (valid 72 hours) to choose their own password
+def welcome_text(u, cl, link):
+    first = u["name"].split(" ")[0]
+    if (cl["language"] or "NL") == "EN":
+        return ("Welcome to the TaskUs client portal",
+                "Dear %s,\n\nTaskUs Corporate Services has opened a client portal account for %s. In the portal you see your "
+                "deadlines and meetings with us, you can upload documents and send us a request.\n\n"
+                "Choose your own password within %d hours with this link (it works once):\n%s\n\n"
+                "After that, log in at %s with this email address: %s\n\n"
+                "Kind regards,\nTaskUs Corporate Services N.V."
+                % (first, cl["name"], WELCOME_HOURS, link, public_base(), u["email"]))
+    return ("Welkom bij het TaskUs klantenportaal",
+            "Beste %s,\n\nTaskUs Corporate Services heeft een portaal-account voor %s aangemaakt. In het portaal ziet u uw "
+            "deadlines en afspraken met ons, kunt u documenten uploaden en ons een verzoek sturen.\n\n"
+            "Kies binnen %d uur uw eigen wachtwoord via deze link (de link werkt één keer):\n%s\n\n"
+            "Daarna logt u in op %s met dit e-mailadres: %s\n\n"
+            "Met vriendelijke groet,\nTaskUs Corporate Services N.V."
+            % (first, cl["name"], WELCOME_HOURS, link, public_base(), u["email"]))
+
+
+def queue_welcome(ctx, uid):
+    u = one(ctx.c, "SELECT * FROM users WHERE id=? AND role='client' AND active=1", (uid,))
+    cl = one(ctx.c, "SELECT * FROM clients WHERE id=?", (u["client_id"],)) if u else None
+    if not u or not cl:
+        raise ApiError(400, "This client login is not active")
+    token = secrets.token_urlsafe(32)
+    ctx.c.execute("DELETE FROM pw_resets WHERE user_id=? OR expires < ?", (uid, utcnow_s()))
+    ctx.c.execute("INSERT INTO pw_resets(token_hash,user_id,expires,created) VALUES(?,?,?,?)",
+                  (tok_hash(token), uid, utc_in(WELCOME_HOURS * 60), utcnow_s()))
+    subj, body = welcome_text(u, cl, "%s/#/reset/%s" % (public_base(), token))
+    log_act(ctx.c, ctx.user["id"], "Sent portal welcome email to %s (%s)" % (u["email"], cl["name"]))
+    job = (cl["id"], [u["email"]], subj, body, "welcome", ctx.user["id"])
+    ready = gmail_ready()
+    ctx.c.commit()
+
+    def work():
+        c = db()
+        try:
+            send_client_mail(c, job[0], job[1], job[2], job[3], job[4], job[5],
+                             log_body="Portal welcome email with a set-password link (the link itself is not stored here).")
+            c.commit()
+        except Exception as e:
+            print("Welcome email error:", repr(e))
+        finally:
+            c.close()
+    threading.Thread(target=work, daemon=True).start()
+    return "sending" if ready else "preview"
+
+
+@route("POST", r"/api/users/(?P<id>\d+)/welcome")
+def r_user_welcome(ctx, id):
+    need_director(ctx)
+    return {"welcome": queue_welcome(ctx, int(id))}
+
+
+# ----- one-off email to a client, written by staff (only to this client's own addresses)
+@route("POST", r"/api/clients/(?P<id>\d+)/email", perm="email_clients")
+def r_client_email(ctx, id):
+    cl = one(ctx.c, "SELECT * FROM clients WHERE id=?", (id,))
+    if not cl:
+        raise ApiError(404, "Client not found")
+    to = ctx.body.get("to") or []
+    if not isinstance(to, list) or not to:
+        raise ApiError(400, "Choose who receives the email")
+    known = {e.lower() for e in [cl["email"]] + [r["email"] for r in ctx.c.execute(
+        "SELECT email FROM contacts WHERE client_id=? AND email!=''", (id,))] if e}
+    clean = clean_recipients(to)
+    if not clean or any(t not in known for t in clean) or len(clean) != len(to):
+        raise ApiError(400, "Emails can only go to this client's own email addresses (main email or contacts)")
+    subject = S(ctx.body, "subject", 150, True)
+    text = S(ctx.body, "body", 6000, True)
+    key = "oneoff|%d" % ctx.user["id"]
+    if rl_blocked(key, ONEOFF_PER_USER_HOUR, 3600):
+        raise ApiError(429, "You have sent %d client emails in the last hour. Please wait a little." % ONEOFF_PER_USER_HOUR)
+    rl_hit(key, 3600)
+    sig = "\n\n%s\n%sTaskUs Corporate Services N.V." % (ctx.user["name"], (ctx.user["title"] + "\n") if ctx.user.get("title") else "")
+    st = send_client_mail(ctx.c, cl["id"], clean, subject, text + sig, "oneoff", ctx.user["id"])
+    log_act(ctx.c, ctx.user["id"], "Emailed %s (%s): %s [%s]" % (cl["name"], ", ".join(clean), subject, st))
+    last = one(ctx.c, "SELECT error FROM alert_log ORDER BY id DESC LIMIT 1")
+    return {"status": st, "detail": (last or {}).get("error", "")}
+
+
+# ----- stop emails (link in the footer of every client reminder; no login needed)
+@route("POST", r"/api/unsubscribe", roles=None)
+def r_unsubscribe(ctx):
+    tok = str(ctx.body.get("token", ""))
+    ip = client_ip(ctx.handler)
+    if rl_blocked("unsub|" + ip, 20, 600):
+        raise ApiError(429, "Too many tries. Please wait 10 minutes.")
+    rl_hit("unsub|" + ip, 600)
+    cl = one(ctx.c, "SELECT * FROM clients WHERE unsub_token=?", (tok,)) if len(tok) >= 20 else None
+    if not cl:
+        raise ApiError(400, "Deze link werkt niet meer. Neem contact op met TaskUs. / This link is not valid any more. Please contact TaskUs.")
+    if cl["email_ok"]:
+        note = "Turned off by the client with the email link on %s" % today_local().strftime("%d %b %Y")
+        ctx.c.execute("UPDATE clients SET email_ok=0, email_ok_note=? WHERE id=?", (note, cl["id"]))
+        log_act(ctx.c, None, "%s turned off email reminders with the link in an email" % cl["name"])
+        if cl["owner_id"]:
+            notify(ctx.c, cl["owner_id"], "request", "%s turned off email reminders (meeting emails stop)." % cl["name"], "#/clients/%d" % cl["id"])
+    return {"ok": True, "language": cl["language"] or "NL"}
+
+
+@route("PUT", r"/api/portal/prefs", roles=("client",))
+def r_portal_prefs(ctx):
+    cl = portal_client(ctx)
+    ok = B(ctx.body, "email_ok")
+    if bool(ok) != bool(cl["email_ok"]):
+        note = "%s by %s (client portal) on %s" % ("Allowed" if ok else "Turned off", ctx.user["name"], today_local().strftime("%d %b %Y"))
+        ctx.c.execute("UPDATE clients SET email_ok=?, email_ok_note=? WHERE id=?", (ok, note, cl["id"]))
+        log_act(ctx.c, ctx.user["id"], "%s: email reminders %s in the portal" % (cl["name"], "allowed" if ok else "turned off"))
+    return {"ok": True}
 
 
 # ----- items
+def asg(user_expr, a="i"):
+    """SQL test: is this person assigned to the item? The lead (owner_id) always counts, plus everyone in item_assignees."""
+    return "(%s.owner_id=%s OR EXISTS(SELECT 1 FROM item_assignees ia WHERE ia.item_id=%s.id AND ia.user_id=%s))" % (a, user_expr, a, user_expr)
+
+
+def assignee_ids_from(ctx):
+    """The list of people a deadline or task is assigned to, from assignee_ids. None when the request does not send it."""
+    if "assignee_ids" not in ctx.body:
+        return None
+    raw = ctx.body.get("assignee_ids")
+    if raw in (None, ""):
+        raw = []
+    if not isinstance(raw, list) or len(raw) > 25:
+        raise ApiError(400, "Invalid list of people")
+    out = []
+    for x in raw:
+        try:
+            x = int(x)
+        except (TypeError, ValueError):
+            raise ApiError(400, "Unknown team member")
+        uid = valid_user_id(ctx.c, x, False)
+        if uid not in out:
+            out.append(uid)
+    return out
+
+
+def item_assignee_ids(c, item_id, owner_id):
+    ids = [r["user_id"] for r in c.execute("SELECT user_id FROM item_assignees WHERE item_id=? ORDER BY rowid", (item_id,))]
+    if owner_id:
+        ids = [owner_id] + [u for u in ids if u != owner_id]
+    return ids
+
+
+def set_assignees(c, item_id, ids):
+    c.execute("DELETE FROM item_assignees WHERE item_id=?", (item_id,))
+    for u in ids:
+        c.execute("INSERT OR IGNORE INTO item_assignees(item_id,user_id) VALUES(?,?)", (item_id, u))
+
+
+def with_assignees(c, items):
+    """Adds assignee_ids and assignees (id + name) to each item. The lead comes first."""
+    if not items:
+        return items
+    names = {r["id"]: r["name"] for r in c.execute("SELECT id,name FROM users")}
+    extra = {}
+    ids = [i["id"] for i in items]
+    for k in range(0, len(ids), 500):
+        part = ids[k:k + 500]
+        for r in c.execute("SELECT item_id,user_id FROM item_assignees WHERE item_id IN (%s) ORDER BY rowid" % ",".join("?" * len(part)), part):
+            extra.setdefault(r["item_id"], []).append(r["user_id"])
+    for it in items:
+        lst = [it["owner_id"]] if it.get("owner_id") else []
+        lst += [u for u in extra.get(it["id"], []) if u not in lst]
+        it["assignee_ids"] = lst
+        it["assignees"] = [{"id": u, "name": names.get(u, "")} for u in lst]
+    return items
+
+
 def item_fields(ctx):
     b = ctx.body
     kind = E(b, "kind", ITEM_KINDS, "deadline")
@@ -1363,7 +1922,12 @@ def r_items(ctx):
     where, args = [], []
     g = lambda k: (q.get(k) or [""])[0]
     if g("owner"):
-        where.append("i.owner_id=?"); args.append(int(g("owner")) if g("owner").isdigit() else -1)
+        where.append(asg("?")); args += [int(g("owner")) if g("owner").isdigit() else -1] * 2
+    if g("am"):  # deadlines and tasks of the clients an account manager looks after
+        if g("am") == "none":
+            where.append("i.client_id IS NOT NULL AND c.owner_id IS NULL")
+        else:
+            where.append("c.owner_id=?"); args.append(int(g("am")) if g("am").isdigit() else -1)
     if g("client"):
         where.append("i.client_id=?"); args.append(int(g("client")) if g("client").isdigit() else -1)
     if g("kind") in ITEM_KINDS:
@@ -1380,7 +1944,7 @@ def r_items(ctx):
     if g("to") and DATE_RE.match(g("to")):
         where.append("i.due_date<=?"); args.append(g("to"))
     sql = ITEM_SQL + (" WHERE " + " AND ".join(where) if where else "") + " ORDER BY (i.status='done'), i.due_date, i.id LIMIT 1000"
-    return rows(ctx.c, sql, args)
+    return with_assignees(ctx.c, rows(ctx.c, sql, args))
 
 
 @route("GET", r"/api/items/(?P<id>\d+)")
@@ -1388,32 +1952,47 @@ def r_item(ctx, id):
     it = one(ctx.c, ITEM_SQL + " WHERE i.id=?", (id,))
     if not it:
         raise ApiError(404, "Not found")
-    return it
+    return with_assignees(ctx.c, [it])[0]
 
 
-@route("POST", r"/api/items")
+@route("POST", r"/api/items", perm="items_edit")
 def r_item_new(ctx):
     f = item_fields(ctx)
-    f["owner_id"] = default_owner(ctx, f["owner_id"], f["client_id"])
+    ids = assignee_ids_from(ctx)
+    if not ids:
+        ids = [default_owner(ctx, f["owner_id"], f["client_id"])]
+    f["owner_id"] = ids[0]
     anchor = dt.date.fromisoformat(f["due_date"]).day
     cur = ctx.c.execute("""INSERT INTO items(client_id,title,kind,service,due_date,status,priority,owner_id,recurrence,anchor_day,
                            notes,shared,source,created,created_by)
                            VALUES(:client_id,:title,:kind,:service,:due_date,:status,:priority,:owner_id,:recurrence,:anchor,
                            :notes,:shared,'manual',:created,:by)""",
                         dict(f, anchor=anchor, created=utcnow_s(), by=ctx.user["id"]))
-    if f["owner_id"] and f["owner_id"] != ctx.user["id"]:
-        notify(ctx.c, f["owner_id"], "assigned", "%s assigned you: %s (due %s)" % (ctx.user["name"], f["title"], fmt_d(f["due_date"])),
-               "#/deadlines/%d" % cur.lastrowid)
+    set_assignees(ctx.c, cur.lastrowid, ids)
+    for uid in ids:
+        if uid != ctx.user["id"]:
+            notify(ctx.c, uid, "assigned", "%s assigned you: %s (due %s)" % (ctx.user["name"], f["title"], fmt_d(f["due_date"])),
+                   "#/deadlines/%d" % cur.lastrowid)
     log_act(ctx.c, ctx.user["id"], "Added %s: %s" % (f["kind"], f["title"]))
     return {"id": cur.lastrowid}
 
 
-@route("PUT", r"/api/items/(?P<id>\d+)")
+@route("PUT", r"/api/items/(?P<id>\d+)", perm="items_edit")
 def r_item_edit(ctx, id):
     old = one(ctx.c, "SELECT * FROM items WHERE id=?", (id,))
     if not old:
         raise ApiError(404, "Not found")
     f = item_fields(ctx)
+    old_ids = item_assignee_ids(ctx.c, id, old["owner_id"])
+    ids = assignee_ids_from(ctx)
+    if ids is None:  # an older screen that only sends one owner
+        ids = old_ids if f["owner_id"] == old["owner_id"] else ([f["owner_id"]] if f["owner_id"] else [])
+    f["owner_id"] = ids[0] if ids else None
+    set_assignees(ctx.c, id, ids)
+    for uid in ids:
+        if uid not in old_ids and uid != ctx.user["id"]:
+            notify(ctx.c, uid, "assigned", "%s assigned you: %s (due %s)" % (ctx.user["name"], f["title"], fmt_d(f["due_date"])),
+                   "#/deadlines/%d" % id)
     anchor = dt.date.fromisoformat(f["due_date"]).day if f["due_date"] != old["due_date"] else old["anchor_day"]
     done_at = old["completed_at"]
     if f["status"] == "done" and old["status"] != "done":
@@ -1424,9 +2003,6 @@ def r_item_edit(ctx, id):
                      status=:status,priority=:priority,owner_id=:owner_id,recurrence=:recurrence,anchor_day=:anchor,
                      notes=:notes,shared=:shared,completed_at=:done WHERE id=:id""",
                   dict(f, anchor=anchor, done=done_at, id=id))
-    if f["owner_id"] and f["owner_id"] != old["owner_id"] and f["owner_id"] != ctx.user["id"]:
-        notify(ctx.c, f["owner_id"], "assigned", "%s assigned you: %s (due %s)" % (ctx.user["name"], f["title"], fmt_d(f["due_date"])),
-               "#/deadlines/%d" % id)
     log_act(ctx.c, ctx.user["id"], "Updated %s: %s" % (f["kind"], f["title"]))
     return {"ok": True}
 
@@ -1456,21 +2032,23 @@ def complete(ctx, id, fields=None):
                                 (it["client_id"], it["title"], it["kind"], it["service"], next_date, it["priority"], it["owner_id"],
                                  it["recurrence"], it["anchor_day"], it["notes"], it["shared"], utcnow_s(), ctx.user["id"]))
             next_id = cur.lastrowid
+            set_assignees(ctx.c, next_id, item_assignee_ids(ctx.c, id, it["owner_id"]))
     log_act(ctx.c, ctx.user["id"], "Completed %s: %s" % (it["kind"], it["title"]))
     return {"ok": True, "next_id": next_id, "next_date": next_date}
 
 
-@route("POST", r"/api/items/(?P<id>\d+)/complete")
+@route("POST", r"/api/items/(?P<id>\d+)/complete", perm="items_edit")
 def r_item_complete(ctx, id):
     return complete(ctx, id)
 
 
-@route("DELETE", r"/api/items/(?P<id>\d+)")
+@route("DELETE", r"/api/items/(?P<id>\d+)", perm="items_delete")
 def r_item_del(ctx, id):
     it = one(ctx.c, "SELECT title FROM items WHERE id=?", (id,))
     if not it:
         raise ApiError(404, "Not found")
     remove_files_for(ctx.c, "item", id)
+    ctx.c.execute("DELETE FROM item_assignees WHERE item_id=?", (id,))
     ctx.c.execute("DELETE FROM items WHERE id=?", (id,))
     log_act(ctx.c, ctx.user["id"], "Deleted item: " + it["title"])
     return {"ok": True}
@@ -1496,7 +2074,183 @@ def meeting_fields(ctx):
             "external_attendees": S(b, "external_attendees", 300), "agenda": S(b, "agenda", 3000),
             "notes": S(b, "notes", 8000), "owner_id": valid_user_id(ctx.c, I(b, "owner_id")),
             "client_id": valid_client_id(ctx.c, I(b, "client_id")), "shared": B(b, "shared"),
-            "status": E(b, "status", MEETING_STATUS, "scheduled")}
+            "status": E(b, "status", MEETING_STATUS, "scheduled"), "notify_client": B(b, "notify_client")}
+
+
+# ----- meeting emails to the client (invite, change, cancellation, reminder) with a calendar file
+EMAIL_FIND = re.compile(r"[^@\s,;<>()\"']+@[^@\s,;<>()\"']+\.[A-Za-z]{2,}")
+
+
+def meeting_mail_targets(c, m):
+    cl = one(c, "SELECT * FROM clients WHERE id=?", (m["client_id"],)) if m.get("client_id") else None
+    if not cl:
+        return None, [], ""
+    prim = one(c, "SELECT name,email FROM contacts WHERE client_id=? AND email!='' ORDER BY is_primary DESC, id LIMIT 1", (cl["id"],))
+    to, name = [], ""
+    if prim:
+        to.append(prim["email"])
+        name = prim["name"].split(" ")[0]
+    elif cl["email"]:
+        to.append(cl["email"])
+    to += EMAIL_FIND.findall(m.get("external_attendees") or "")
+    return cl, clean_recipients(to), name
+
+
+def meeting_ics(m, to, seq, method):
+    login, _ = gmail_login()
+    organizer = CONFIG["gmail"].get("from_address") or login or "hub@taskuscs.com"
+    s = dt.datetime.fromisoformat(m["start"]).replace(tzinfo=TZ()).astimezone(dt.timezone.utc)
+    e = s + dt.timedelta(minutes=int(m["duration_min"] or 60))
+    f = lambda x: x.strftime("%Y%m%dT%H%M%SZ")
+    L = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//TaskUs Hub//Client meetings//EN", "CALSCALE:GREGORIAN",
+         "METHOD:" + method, "BEGIN:VEVENT", "UID:client-meeting-%d@taskus-hub" % m["id"], "SEQUENCE:%d" % seq,
+         "DTSTAMP:" + f(dt.datetime.now(dt.timezone.utc)), "DTSTART:" + f(s), "DTEND:" + f(e),
+         "SUMMARY:" + ics_escape(m["title"])]
+    if m.get("location"):
+        L.append("LOCATION:" + ics_escape(m["location"]))
+    L.append("ORGANIZER;CN=TaskUs Corporate Services:mailto:" + organizer)
+    L += ["ATTENDEE;ROLE=REQ-PARTICIPANT;RSVP=TRUE:mailto:" + t for t in to]
+    L += ["STATUS:" + ("CANCELLED" if method == "CANCEL" else "CONFIRMED"), "END:VEVENT", "END:VCALENDAR"]
+    return "\r\n".join(ics_fold(x) for x in L) + "\r\n"
+
+
+def meeting_mail_text(kind, m, name, lang, today=None):
+    st = dt.datetime.fromisoformat(m["start"])
+    en = st + dt.timedelta(minutes=int(m["duration_min"] or 60))
+    today = today or today_local()
+    tm = st.strftime("%H:%M")
+    date = long_date(st.date(), lang)
+    if lang == "EN":
+        when = "today" if st.date() == today else "tomorrow" if st.date() == today + dt.timedelta(days=1) else "on " + date
+        subj = {"invite": "Invitation: %s on %s at %s" % (m["title"], date, tm),
+                "update": "Changed: %s, now on %s at %s" % (m["title"], date, tm),
+                "cancel": "Cancelled: %s on %s at %s" % (m["title"], date, tm),
+                "reminder": "Reminder: %s %s at %s" % (m["title"], when, tm)}[kind]
+        lead = {"invite": "We confirm our meeting.",
+                "update": "Our meeting has changed. These are the new details.",
+                "cancel": "Unfortunately our meeting cannot go ahead. We will contact you to agree a new date.",
+                "reminder": "A reminder of our meeting %s." % when}[kind]
+        det = ["Subject: " + m["title"], "Date: " + date, "Time: %s - %s (Suriname time)" % (tm, en.strftime("%H:%M"))]
+        if m.get("location"):
+            det.append("Location: " + m["location"])
+        cal = {"invite": "The calendar file (invite.ics) is attached. Open it to add the meeting to your calendar.",
+               "update": "Open the attached calendar file to update the meeting in your calendar.",
+               "cancel": "Open the attached calendar file to remove the meeting from your calendar.",
+               "reminder": ""}[kind]
+        body = "\n\n".join(x for x in ["Dear %s," % name if name else "Dear client,", lead, "\n".join(det), cal,
+                                        "Kind regards,\nTaskUs Corporate Services N.V."] if x)
+    else:
+        when = "vandaag" if st.date() == today else "morgen" if st.date() == today + dt.timedelta(days=1) else "op " + date
+        subj = {"invite": "Uitnodiging: %s op %s om %s" % (m["title"], date, tm),
+                "update": "Gewijzigd: %s, nu op %s om %s" % (m["title"], date, tm),
+                "cancel": "Afgezegd: %s op %s om %s" % (m["title"], date, tm),
+                "reminder": "Herinnering: %s %s om %s" % (m["title"], when, tm)}[kind]
+        lead = {"invite": "Hierbij bevestigen wij onze afspraak.",
+                "update": "Onze afspraak is gewijzigd. Dit zijn de nieuwe gegevens.",
+                "cancel": "Onze afspraak gaat helaas niet door. Wij nemen contact met u op voor een nieuwe datum.",
+                "reminder": "Een herinnering aan onze afspraak %s." % when}[kind]
+        det = ["Onderwerp: " + m["title"], "Datum: " + date, "Tijd: %s - %s (Surinaamse tijd)" % (tm, en.strftime("%H:%M"))]
+        if m.get("location"):
+            det.append("Locatie: " + m["location"])
+        cal = {"invite": "Het agenda-bestand (invite.ics) zit als bijlage bij deze e-mail. Open het om de afspraak in uw agenda te zetten.",
+               "update": "Open de bijlage om de afspraak in uw agenda bij te werken.",
+               "cancel": "Open de bijlage om de afspraak uit uw agenda te halen.",
+               "reminder": ""}[kind]
+        body = "\n\n".join(x for x in ["Beste %s," % name if name else "Geachte relatie,", lead, "\n".join(det), cal,
+                                        "Met vriendelijke groet,\nTaskUs Corporate Services N.V."] if x)
+    return subj, body
+
+
+def plan_meeting_mail(c, mid, user_id, deleting=False):
+    """Decides which client email a meeting change needs and records it.
+    Returns (job to send in the background or None, note for the screen or None)."""
+    m = one(c, "SELECT * FROM meetings WHERE id=?", (mid,))
+    if not m:
+        return None, None
+    try:
+        prev = json.loads(m["client_invite"] or "{}")
+    except ValueError:
+        prev = {}
+    sent_before = bool(prev.get("sent")) and not prev.get("cancelled")
+    future = dt.datetime.fromisoformat(m["start"]) > now_local().replace(tzinfo=None)
+    sig = [m["start"], m["duration_min"], m["location"], m["title"]]
+    kind = None
+    if deleting or m["status"] == "cancelled":
+        if sent_before and future:
+            kind = "cancel"
+    elif m["status"] == "scheduled" and m["notify_client"] and future and m["client_id"]:
+        if not sent_before:
+            kind = "invite"
+        elif prev.get("sig") != sig:
+            kind = "update"
+    if not kind:
+        return None, None
+    cl, to, name = meeting_mail_targets(c, m)
+    if kind == "cancel" and prev.get("to"):
+        to = prev["to"]
+    if not cl or not to:
+        return None, {"status": "skipped", "reason": "No email address for this client yet. Add a main contact with an email address."}
+    if not cl["email_ok"]:
+        return None, {"status": "skipped", "reason": "%s has not allowed email yet. Tick 'Email allowed' on the client page first." % cl["name"]}
+    seq = int(prev.get("seq", -1)) + 1
+    subj, body = meeting_mail_text(kind, m, name, cl["language"] or "NL")
+    method = "CANCEL" if kind == "cancel" else "REQUEST"
+    job = (cl["id"], to, subj, body, kind, user_id, meeting_ics(m, to, seq, method), method)
+    if not gmail_ready():
+        return job, {"status": "preview", "to": to, "kind": kind,
+                     "reason": "Gmail is not connected yet, so the email is only shown under Alerts."}
+    if not deleting:
+        c.execute("UPDATE meetings SET client_invite=? WHERE id=?",
+                  (json.dumps({"sent": True, "seq": seq, "to": to, "sig": sig, "cancelled": kind == "cancel",
+                               "at": int(time.time())}), mid))
+    return job, {"status": "sending", "to": to, "kind": kind}
+
+
+def run_client_job(job):
+    c = db()
+    try:
+        cid, to, subj, body, kind, uid, ics, method = job
+        send_client_mail(c, cid, to, subj, body, kind, uid, ics, method)
+        c.commit()
+    except Exception as e:
+        print("Client email error:", repr(e))
+    finally:
+        c.close()
+
+
+def start_client_job(job):
+    if job:
+        threading.Thread(target=run_client_job, args=(job,), daemon=True).start()
+
+
+def client_meeting_reminders(c):
+    """24 hours before, a reminder to the client for meetings they were invited to by email (07:00-20:00 only)."""
+    n = now_local().replace(tzinfo=None)
+    if not (CLIENT_DAY_START <= n.hour < CLIENT_DAY_END):
+        return 0
+    done = 0
+    for m in rows(c, """SELECT * FROM meetings WHERE status='scheduled' AND notify_client=1 AND client_invite!=''
+                        AND start>=?""", (n.strftime("%Y-%m-%dT%H:%M"),)):
+        try:
+            prev = json.loads(m["client_invite"] or "{}")
+        except ValueError:
+            continue
+        if not prev.get("sent") or prev.get("cancelled"):
+            continue
+        hrs = (dt.datetime.fromisoformat(m["start"]) - n).total_seconds() / 3600
+        if not (1 < hrs <= 24) or time.time() - int(prev.get("at", 0)) < 12 * 3600:
+            continue
+        try:
+            c.execute("INSERT INTO alert_keys(key,created) VALUES(?,?)", ("cmeet:%d:%s:24h" % (m["id"], m["start"]), utcnow_s()))
+        except sqlite3.IntegrityError:
+            continue
+        cl, to, name = meeting_mail_targets(c, m)
+        if cl and to:
+            subj, body = meeting_mail_text("reminder", m, name, cl["language"] or "NL")
+            send_client_mail(c, cl["id"], to, subj, body, "reminder")
+            done += 1
+        c.commit()
+    return done
 
 
 MEET_SQL = """SELECT m.*, c.name AS client_name, u.name AS owner_name FROM meetings m
@@ -1535,48 +2289,58 @@ def r_meeting(ctx, id):
     return meeting_out(ctx.c, m)
 
 
-@route("POST", r"/api/meetings")
+@route("POST", r"/api/meetings", perm="meetings_edit")
 def r_meeting_new(ctx):
     f = meeting_fields(ctx)
     f["owner_id"] = default_owner(ctx, f["owner_id"], f["client_id"])
     cur = ctx.c.execute("""INSERT INTO meetings(client_id,title,start,duration_min,location,attendee_ids,external_attendees,
-                           agenda,notes,owner_id,shared,status,created)
+                           agenda,notes,owner_id,shared,status,notify_client,created)
                            VALUES(:client_id,:title,:start,:duration_min,:location,:attendee_ids,:external_attendees,
-                           :agenda,:notes,:owner_id,:shared,:status,:created)""", dict(f, created=utcnow_s()))
+                           :agenda,:notes,:owner_id,:shared,:status,:notify_client,:created)""", dict(f, created=utcnow_s()))
     for uid in set(json.loads(f["attendee_ids"])) | ({f["owner_id"]} if f["owner_id"] else set()):
         if uid != ctx.user["id"]:
             notify(ctx.c, uid, "meeting", "%s added you to a meeting: %s on %s" % (
                 ctx.user["name"], f["title"], dt.datetime.fromisoformat(f["start"]).strftime("%a %d %b %H:%M")),
                 "#/meetings/%d" % cur.lastrowid)
     log_act(ctx.c, ctx.user["id"], "Scheduled meeting: " + f["title"])
-    return {"id": cur.lastrowid}
+    job, note = plan_meeting_mail(ctx.c, cur.lastrowid, ctx.user["id"])
+    ctx.c.commit()
+    start_client_job(job)
+    return {"id": cur.lastrowid, "client_mail": note}
 
 
-@route("PUT", r"/api/meetings/(?P<id>\d+)")
+@route("PUT", r"/api/meetings/(?P<id>\d+)", perm="meetings_edit")
 def r_meeting_edit(ctx, id):
     if not one(ctx.c, "SELECT id FROM meetings WHERE id=?", (id,)):
         raise ApiError(404, "Meeting not found")
     f = meeting_fields(ctx)
     ctx.c.execute("""UPDATE meetings SET client_id=:client_id,title=:title,start=:start,duration_min=:duration_min,
                      location=:location,attendee_ids=:attendee_ids,external_attendees=:external_attendees,agenda=:agenda,
-                     notes=:notes,owner_id=:owner_id,shared=:shared,status=:status WHERE id=:id""", dict(f, id=id))
+                     notes=:notes,owner_id=:owner_id,shared=:shared,status=:status,notify_client=:notify_client
+                     WHERE id=:id""", dict(f, id=id))
     log_act(ctx.c, ctx.user["id"], "Updated meeting: " + f["title"])
-    return {"ok": True}
+    job, note = plan_meeting_mail(ctx.c, int(id), ctx.user["id"])
+    ctx.c.commit()
+    start_client_job(job)
+    return {"ok": True, "client_mail": note}
 
 
-@route("DELETE", r"/api/meetings/(?P<id>\d+)")
+@route("DELETE", r"/api/meetings/(?P<id>\d+)", perm="meetings_edit")
 def r_meeting_del(ctx, id):
     m = one(ctx.c, "SELECT title FROM meetings WHERE id=?", (id,))
     if not m:
         raise ApiError(404, "Meeting not found")
+    job, note = plan_meeting_mail(ctx.c, int(id), ctx.user["id"], deleting=True)
     remove_files_for(ctx.c, "meeting", id)
     ctx.c.execute("DELETE FROM meetings WHERE id=?", (id,))
     ctx.c.execute("UPDATE items SET meeting_id=NULL WHERE meeting_id=?", (id,))
     log_act(ctx.c, ctx.user["id"], "Deleted meeting: " + m["title"])
-    return {"ok": True}
+    ctx.c.commit()
+    start_client_job(job)
+    return {"ok": True, "client_mail": note}
 
 
-@route("POST", r"/api/meetings/(?P<id>\d+)/followups")
+@route("POST", r"/api/meetings/(?P<id>\d+)/followups", perm="items_edit")
 def r_followup(ctx, id):
     m = one(ctx.c, "SELECT * FROM meetings WHERE id=?", (id,))
     if not m:
@@ -1601,37 +2365,108 @@ def post_fields(ctx):
             "language": E(b, "language", LANGS, "Both"), "caption_en": S(b, "caption_en", 2200),
             "caption_nl": S(b, "caption_nl", 2200), "scheduled_date": D(b, "scheduled_date"),
             "status": E(b, "status", POST_STATUS, "idea"), "owner_id": valid_user_id(ctx.c, I(b, "owner_id")),
-            "notes": S(b, "notes", 1000)}
+            "notes": S(b, "notes", 1000), "stage_due": D(b, "stage_due") or None}
+
+
+STAGE_NAME = {"idea": "Idea", "draft": "Draft", "approved": "Approved", "posted": "Posted"}
+
+
+def post_images(c, ids):
+    out = {}
+    if ids:
+        for r in c.execute("SELECT id, entity_id FROM files WHERE entity='post' AND entity_id IN (%s) ORDER BY id" % ",".join("?" * len(ids)), ids):
+            out.setdefault(r["entity_id"], []).append(r["id"])
+    return out
 
 
 @route("GET", r"/api/social")
 def r_posts(ctx):
-    return rows(ctx.c, """SELECT p.*, u.name owner_name FROM posts p LEFT JOIN users u ON u.id=p.owner_id
-                          ORDER BY (p.scheduled_date IS NULL), p.scheduled_date, p.id LIMIT 1000""")
+    ps = rows(ctx.c, """SELECT p.*, u.name owner_name FROM posts p LEFT JOIN users u ON u.id=p.owner_id
+                        ORDER BY (p.scheduled_date IS NULL), p.scheduled_date, p.id LIMIT 1000""")
+    imgs = {}
+    ids = [p["id"] for p in ps]
+    for k in range(0, len(ids), 500):
+        imgs.update(post_images(ctx.c, ids[k:k + 500]))
+    for p in ps:
+        p["image_ids"] = imgs.get(p["id"], [])
+    return ps
 
 
-@route("POST", r"/api/social")
+def post_stage_change(ctx, f, old):
+    """Moving a post to a new stage hands it to that stage's responsible person and sets the stage deadline.
+    Returns a short note for the screen. A person or date picked by hand in the same save wins."""
+    flow = social_flow(ctx.c)
+    note = ""
+    new_stage = f["status"]
+    stage_changed = old is None or old["status"] != new_stage
+    owner_picked = old is not None and f["owner_id"] != old["owner_id"]
+    if stage_changed:
+        resp = flow.get(new_stage, {}).get("user_id")
+        if resp and not owner_picked and (old is not None or not f["owner_id"]):
+            f["owner_id"] = resp
+        date_picked = f["stage_due"] and (old is None or f["stage_due"] != old["stage_due"])
+        if date_picked:
+            f["stage_due_manual"] = 1
+        else:
+            f["stage_due"], f["stage_due_manual"] = stage_deadline(flow, new_stage, f["scheduled_date"]), 0
+        if f["owner_id"] and f["owner_id"] != ctx.user["id"] and old is not None:
+            notify(ctx.c, f["owner_id"], "assigned", "%s moved a social post to %s and it is yours now: %s%s" % (
+                ctx.user["name"], STAGE_NAME[new_stage], f["title"], (" (stage due %s)" % fmt_d(f["stage_due"])) if f["stage_due"] else ""), "#/social")
+        u = one(ctx.c, "SELECT name FROM users WHERE id=?", (f["owner_id"],)) if f["owner_id"] else None
+        note = "%s%s" % (("Now with " + u["name"]) if u else "", (" - due " + fmt_d(f["stage_due"])) if f["stage_due"] else "")
+    else:
+        if f["stage_due"] != old["stage_due"]:
+            f["stage_due_manual"] = 1 if f["stage_due"] else 0
+        else:
+            f["stage_due_manual"] = old["stage_due_manual"] or 0
+    if new_stage == "posted":
+        f["stage_due"], f["stage_due_manual"] = None, 0
+    return note
+
+
+def check_approve(ctx, new_stage, old_stage):
+    if new_stage in ("approved", "posted") and new_stage != old_stage:
+        need_perm(ctx, "social_approve")
+
+
+@route("POST", r"/api/social", perm="social_edit")
 def r_post_new(ctx):
     f = post_fields(ctx)
-    cur = ctx.c.execute("""INSERT INTO posts(title,platform,language,caption_en,caption_nl,scheduled_date,status,owner_id,notes,created)
-                           VALUES(:title,:platform,:language,:caption_en,:caption_nl,:scheduled_date,:status,:owner_id,:notes,:created)""",
+    check_approve(ctx, f["status"], "idea")
+    note = post_stage_change(ctx, f, None)
+    if f["owner_id"] and f["owner_id"] != ctx.user["id"]:
+        notify(ctx.c, f["owner_id"], "assigned", "%s gave you a social post (%s): %s" % (ctx.user["name"], STAGE_NAME[f["status"]], f["title"]), "#/social")
+    cur = ctx.c.execute("""INSERT INTO posts(title,platform,language,caption_en,caption_nl,scheduled_date,status,owner_id,notes,created,
+                           stage_due,stage_due_manual)
+                           VALUES(:title,:platform,:language,:caption_en,:caption_nl,:scheduled_date,:status,:owner_id,:notes,:created,
+                           :stage_due,:stage_due_manual)""",
                         dict(f, created=utcnow_s()))
-    return {"id": cur.lastrowid}
+    return {"id": cur.lastrowid, "owner_id": f["owner_id"], "stage_due": f["stage_due"], "note": note}
 
 
-@route("PUT", r"/api/social/(?P<id>\d+)")
+@route("PUT", r"/api/social/(?P<id>\d+)", perm="social_edit")
 def r_post_edit(ctx, id):
-    if not one(ctx.c, "SELECT id FROM posts WHERE id=?", (id,)):
+    old = one(ctx.c, "SELECT * FROM posts WHERE id=?", (id,))
+    if not old:
         raise ApiError(404, "Post not found")
     f = post_fields(ctx)
+    if "stage_due" not in ctx.body:  # older screens do not send it: keep what is there
+        f["stage_due"] = old["stage_due"]
+    check_approve(ctx, f["status"], old["status"])
+    note = post_stage_change(ctx, f, old)
+    if f["owner_id"] != old["owner_id"] and old["status"] == f["status"] and f["owner_id"] and f["owner_id"] != ctx.user["id"]:
+        notify(ctx.c, f["owner_id"], "assigned", "%s gave you a social post: %s" % (ctx.user["name"], f["title"]), "#/social")
     ctx.c.execute("""UPDATE posts SET title=:title,platform=:platform,language=:language,caption_en=:caption_en,
-                     caption_nl=:caption_nl,scheduled_date=:scheduled_date,status=:status,owner_id=:owner_id,notes=:notes
-                     WHERE id=:id""", dict(f, id=id))
-    return {"ok": True}
+                     caption_nl=:caption_nl,scheduled_date=:scheduled_date,status=:status,owner_id=:owner_id,notes=:notes,
+                     stage_due=:stage_due,stage_due_manual=:stage_due_manual WHERE id=:id""", dict(f, id=id))
+    if old["status"] != f["status"]:
+        log_act(ctx.c, ctx.user["id"], "Social post moved to %s: %s" % (STAGE_NAME[f["status"]], f["title"]))
+    return {"ok": True, "owner_id": f["owner_id"], "stage_due": f["stage_due"], "note": note}
 
 
-@route("DELETE", r"/api/social/(?P<id>\d+)")
+@route("DELETE", r"/api/social/(?P<id>\d+)", perm="social_edit")
 def r_post_del(ctx, id):
+    remove_files_for(ctx.c, "post", id)
     ctx.c.execute("DELETE FROM posts WHERE id=?", (id,))
     return {"ok": True}
 
@@ -1643,9 +2478,9 @@ def r_dashboard(ctx):
     t = today_local()
     t0, t7 = t.isoformat(), (t + dt.timedelta(days=7)).isoformat()
     mine = (ctx.query.get("mine") or [""])[0] == "1"
-    ow = " AND i.owner_id=%d" % ctx.user["id"] if mine else ""
-    overdue = rows(c, ITEM_SQL + " WHERE i.status!='done' AND i.due_date<?" + ow + " ORDER BY i.due_date LIMIT 50", (t0,))
-    soon = rows(c, ITEM_SQL + " WHERE i.status!='done' AND i.due_date>=? AND i.due_date<=?" + ow + " ORDER BY i.due_date, i.priority DESC LIMIT 50", (t0, t7))
+    ow = (" AND " + asg("%d" % ctx.user["id"])) if mine else ""
+    overdue = with_assignees(c, rows(c, ITEM_SQL + " WHERE i.status!='done' AND i.due_date<?" + ow + " ORDER BY i.due_date LIMIT 50", (t0,)))
+    soon = with_assignees(c, rows(c, ITEM_SQL + " WHERE i.status!='done' AND i.due_date>=? AND i.due_date<=?" + ow + " ORDER BY i.due_date, i.priority DESC LIMIT 50", (t0, t7)))
     meets = []
     for m in rows(c, MEET_SQL + " WHERE m.status='scheduled' AND substr(m.start,1,10)>=? AND substr(m.start,1,10)<=? ORDER BY m.start", (t0, t7)):
         m["attendee_ids"] = json.loads(m["attendee_ids"] or "[]")
@@ -1655,9 +2490,9 @@ def r_dashboard(ctx):
     posts = rows(c, """SELECT p.*, u.name owner_name FROM posts p LEFT JOIN users u ON u.id=p.owner_id
                        WHERE p.status!='posted' AND p.scheduled_date<=? """ + pw + " ORDER BY p.scheduled_date LIMIT 30", (t7,))
     workload = rows(c, """SELECT u.id, u.name,
-        (SELECT COUNT(*) FROM items i WHERE i.owner_id=u.id AND i.status!='done') AS open_items,
-        (SELECT COUNT(*) FROM items i WHERE i.owner_id=u.id AND i.status!='done' AND i.due_date<?) AS overdue,
-        (SELECT COUNT(*) FROM items i WHERE i.owner_id=u.id AND i.status!='done' AND i.due_date>=? AND i.due_date<=?) AS this_week
+        (SELECT COUNT(*) FROM items i WHERE """ + asg("u.id") + """ AND i.status!='done') AS open_items,
+        (SELECT COUNT(*) FROM items i WHERE """ + asg("u.id") + """ AND i.status!='done' AND i.due_date<?) AS overdue,
+        (SELECT COUNT(*) FROM items i WHERE """ + asg("u.id") + """ AND i.status!='done' AND i.due_date>=? AND i.due_date<=?) AS this_week
         FROM users u WHERE u.active=1 AND u.role!='client' ORDER BY u.name""", (t0, t0, t7))
     stats = {"clients_active": one(c, "SELECT COUNT(*) n FROM clients WHERE status='active'")["n"],
              "prospects": one(c, "SELECT COUNT(*) n FROM clients WHERE status='prospect'")["n"],
@@ -1689,11 +2524,12 @@ def r_notifs_read(ctx):
 
 @route("GET", r"/api/alert-log")
 def r_alert_log(ctx):
+    cols = """a.id,a.user_id,a.channel,a.to_addr,a.subject,a.body,a.status,a.error,a.created,a.client_id,a.kind,
+              u.name user_name, cl.name client_name FROM alert_log a LEFT JOIN users u ON u.id=a.user_id
+              LEFT JOIN clients cl ON cl.id=a.client_id"""
     if ctx.user["role"] == "director":
-        return rows(ctx.c, """SELECT a.*, u.name user_name FROM alert_log a LEFT JOIN users u ON u.id=a.user_id
-                              ORDER BY a.id DESC LIMIT 200""")
-    return rows(ctx.c, """SELECT a.*, u.name user_name FROM alert_log a LEFT JOIN users u ON u.id=a.user_id
-                          WHERE a.user_id=? ORDER BY a.id DESC LIMIT 100""", (ctx.user["id"],))
+        return rows(ctx.c, "SELECT " + cols + " ORDER BY a.id DESC LIMIT 200")
+    return rows(ctx.c, "SELECT " + cols + " WHERE a.user_id=? ORDER BY a.id DESC LIMIT 100", (ctx.user["id"],))
 
 
 @route("POST", r"/api/alerts/run")
@@ -1706,7 +2542,7 @@ def r_alerts_run(ctx):
 
 @route("GET", r"/api/activity")
 def r_activity(ctx):
-    need_director(ctx)
+    need_perm(ctx, "activity_view")
     return rows(ctx.c, """SELECT a.*, u.name user_name FROM activity a LEFT JOIN users u ON u.id=a.user_id
                           ORDER BY a.id DESC LIMIT 200""")
 
@@ -1716,8 +2552,16 @@ def r_activity(ctx):
 def r_users(ctx):
     need_director(ctx)
     return rows(ctx.c, """SELECT u.id,u.name,u.email,u.role,u.title,u.phone,u.whatsapp,u.active,u.client_id,u.totp_enabled,
-                          c.name client_name FROM users u LEFT JOIN clients c ON c.id=u.client_id
+                          u.role_key, r.name role_name, c.name client_name FROM users u LEFT JOIN clients c ON c.id=u.client_id
+                          LEFT JOIN roles r ON r.key=u.role_key AND u.role='staff'
                           ORDER BY (u.role='client'), u.name""")
+
+
+def valid_role_key(c, key, default):
+    key = key if key not in (None, "") else default
+    if not isinstance(key, str) or not one(c, "SELECT 1 FROM roles WHERE key=?", (key,)):
+        raise ApiError(400, "Unknown role")
+    return key
 
 
 @route("POST", r"/api/users")
@@ -1725,15 +2569,16 @@ def r_user_new(ctx):
     need_director(ctx)
     b = ctx.body
     role = E(b, "role", ["director", "staff"], "staff")
+    role_key = valid_role_key(ctx.c, b.get("role_key"), "staff") if role == "staff" else ""
     email = EM(b, "email", True)
     if one(ctx.c, "SELECT id FROM users WHERE email=?", (email,)):
         raise ApiError(400, "That email already has a login")
     pw = temp_password()
     h, s = hash_pw(pw)
-    cur = ctx.c.execute("""INSERT INTO users(name,email,role,title,phone,whatsapp,pw_hash,pw_salt,must_change,cal_token,created)
-                           VALUES(?,?,?,?,?,?,?,?,1,?,?)""",
+    cur = ctx.c.execute("""INSERT INTO users(name,email,role,title,phone,whatsapp,pw_hash,pw_salt,must_change,cal_token,created,role_key)
+                           VALUES(?,?,?,?,?,?,?,?,1,?,?,?)""",
                         (S(b, "name", 80, True), email, role, S(b, "title", 80), S(b, "phone", 40), S(b, "whatsapp", 40),
-                         h, s, secrets.token_urlsafe(24), utcnow_s()))
+                         h, s, secrets.token_urlsafe(24), utcnow_s(), role_key))
     log_act(ctx.c, ctx.user["id"], "Added team login: %s (%s)" % (email, role))
     return {"id": cur.lastrowid, "email": email, "temp_password": pw}
 
@@ -1749,8 +2594,15 @@ def r_user_edit(ctx, id):
     role = u["role"] if u["role"] == "client" else E(b, "role", ["director", "staff"], u["role"])
     if id == ctx.user["id"] and (not active or role != "director"):
         raise ApiError(400, "You cannot remove your own director access")
-    ctx.c.execute("UPDATE users SET name=?,title=?,phone=?,whatsapp=?,role=?,active=? WHERE id=?",
-                  (S(b, "name", 80, True), S(b, "title", 80), S(b, "phone", 40), S(b, "whatsapp", 40), role, active, id))
+    if u["role"] == "director" and (role != "director" or not active):
+        left = one(ctx.c, "SELECT COUNT(*) n FROM users WHERE role='director' AND active=1 AND id!=?", (id,))["n"]
+        if left < 1:
+            raise ApiError(400, "At least one active director must remain")
+    role_key = u.get("role_key") or ""
+    if role == "staff":
+        role_key = valid_role_key(ctx.c, b.get("role_key"), role_key or "staff")
+    ctx.c.execute("UPDATE users SET name=?,title=?,phone=?,whatsapp=?,role=?,active=?,role_key=? WHERE id=?",
+                  (S(b, "name", 80, True), S(b, "title", 80), S(b, "phone", 40), S(b, "whatsapp", 40), role, active, role_key, id))
     if not active:
         ctx.c.execute("DELETE FROM sessions WHERE user_id=?", (id,))
     log_act(ctx.c, ctx.user["id"], "Updated login: " + u["email"])
@@ -1794,6 +2646,12 @@ def masked_config():
     if c["whatsapp"]["access_token"]:
         c["whatsapp"]["access_token"] = "********"
     c.pop("secure_cookies", None)
+    c["gmail"]["address_on_render"] = bool(ENV_GMAIL_ADDRESS)
+    c["gmail"]["password_on_render"] = bool(ENV_GMAIL_PW)
+    if ENV_GMAIL_ADDRESS:
+        c["gmail"]["address"] = ENV_GMAIL_ADDRESS
+    c["whatsapp"]["token_on_render"] = bool(ENV_WA_TOKEN)
+    c["client_caps"] = {"hour": CLIENT_MAIL_HOUR, "day": CLIENT_MAIL_DAY}
     return c
 
 
@@ -1837,14 +2695,18 @@ def r_settings_save(ctx):
     CONFIG["reminder_days"] = sorted(set(days), reverse=True)
     CONFIG["digest_hour"], CONFIG["digest_minute"] = hh, mm
     CONFIG["gmail"]["enabled"] = B(g, "enabled") == 1
-    CONFIG["gmail"]["address"] = EM(g, "address")
+    if not ENV_GMAIL_ADDRESS:
+        CONFIG["gmail"]["address"] = EM(g, "address")
+    CONFIG["gmail"]["from_address"] = EM(g, "from_address")
+    CONFIG["gmail"]["reply_to"] = EM(g, "reply_to")
+    CONFIG["gmail"]["from_name"] = _hdr(S(g, "from_name", 80)) or "TaskUs Corporate Services"
     pw = str(g.get("app_password", ""))
-    if pw and pw != "********":
+    if pw and pw != "********" and not ENV_GMAIL_PW:
         CONFIG["gmail"]["app_password"] = pw.strip()
     CONFIG["whatsapp"]["enabled"] = B(w, "enabled") == 1
     CONFIG["whatsapp"]["phone_number_id"] = digits(S(w, "phone_number_id", 40))
     tk = str(w.get("access_token", ""))
-    if tk and tk != "********":
+    if tk and tk != "********" and not ENV_WA_TOKEN:
         CONFIG["whatsapp"]["access_token"] = tk.strip()
     CONFIG["whatsapp"]["template_name"] = re.sub(r"[^a-z0-9_]", "", S(w, "template_name", 80).lower())
     CONFIG["whatsapp"]["template_language"] = re.sub(r"[^A-Za-z_]", "", S(w, "template_language", 10)) or "en"
@@ -1874,7 +2736,7 @@ def r_settings_test(ctx):
 def r_export(ctx):
     need_director(ctx)
     out = {"exported": utcnow_s()}
-    for t in ["clients", "client_services", "contacts", "items", "meetings", "posts", "activity"]:
+    for t in ["clients", "client_services", "contacts", "items", "item_assignees", "meetings", "posts", "todos", "industries", "roles", "activity"]:
         out[t] = rows(ctx.c, "SELECT * FROM %s" % t)
     return out
 
@@ -1893,6 +2755,7 @@ def r_sample_del(ctx):
     ctx.c.execute("DELETE FROM posts WHERE notes='SAMPLE post'")
     ctx.c.execute("DELETE FROM items WHERE notes='SAMPLE item'")
     ctx.c.execute("DELETE FROM meetings WHERE notes='SAMPLE meeting'")
+    ctx.c.execute("DELETE FROM item_assignees WHERE item_id NOT IN (SELECT id FROM items)")
     log_act(ctx.c, ctx.user["id"], "Removed sample data (%d sample clients)" % len(ids))
     return {"removed_clients": len(ids)}
 
@@ -1926,7 +2789,7 @@ def r_portal(ctx):
         d = file_row_public(r)
         d["mine"] = r["uploaded_by"] == ctx.user["id"]
         files.append(d)
-    return {"client": {"name": cl["name"]}, "deadlines": deadlines, "meetings": meetings, "requests": reqs,
+    return {"client": {"name": cl["name"], "email_ok": cl["email_ok"], "language": cl["language"] or "NL"}, "deadlines": deadlines, "meetings": meetings, "requests": reqs,
             "contact": owner, "today": t, "files": files}
 
 
@@ -2055,9 +2918,13 @@ def entity_client_id(c, entity, entity_id):
         if not r:
             raise ApiError(404, "Client not found")
         return r["id"]
-    table = {"item": "items", "meeting": "meetings"}.get(entity)
+    table = {"item": "items", "meeting": "meetings", "post": "posts"}.get(entity)
     if not table:
-        raise ApiError(400, "Files can be attached to a client, a deadline or a meeting")
+        raise ApiError(400, "Files can be attached to a client, a deadline, a meeting or a social post")
+    if entity == "post":
+        if not one(c, "SELECT id FROM posts WHERE id=?", (entity_id,)):
+            raise ApiError(404, "Not found")
+        return None
     r = one(c, "SELECT client_id FROM %s WHERE id=?" % table, (entity_id,))
     if not r:
         raise ApiError(404, "Not found")
@@ -2069,13 +2936,19 @@ def q1(ctx, key, default=""):
     return v[0] if v else default
 
 
-@route("POST", r"/api/files")
+@route("POST", r"/api/files", perm="files_upload")
 def r_file_upload(ctx):
     entity, eid = q1(ctx, "entity"), q1(ctx, "id")
     if not eid.isdigit():
         raise ApiError(400, "Missing id")
     entity_client_id(ctx.c, entity, int(eid))
-    shared = q1(ctx, "shared") == "1"
+    shared = q1(ctx, "shared") == "1" and entity != "post"
+    if entity == "post":
+        nm = clean_filename(q1(ctx, "name"))
+        if FILE_TYPES.get(nm.rsplit(".", 1)[-1].lower() if "." in nm else "", ("",))[0] != "image":
+            raise ApiError(400, "Social posts take images only: JPG, PNG, GIF, WebP or HEIC.")
+        if one(ctx.c, "SELECT COUNT(*) n FROM files WHERE entity='post' AND entity_id=?", (int(eid),))["n"] >= 10:
+            raise ApiError(400, "A post can have up to 10 images.")
     fid = store_upload(ctx.c, ctx.user, entity, int(eid), q1(ctx, "name"), ctx.raw, shared)
     log_act(ctx.c, ctx.user["id"], "Uploaded file: " + clean_filename(q1(ctx, "name")))
     return {"id": fid}
@@ -2092,13 +2965,13 @@ def r_file_list(ctx):
     return [file_row_public(r) for r in rs]
 
 
-@route("PUT", r"/api/files/(?P<id>\d+)")
+@route("PUT", r"/api/files/(?P<id>\d+)", perm="files_upload")
 def r_file_update(ctx, id):
     f = one(ctx.c, "SELECT * FROM files WHERE id=?", (id,))
     if not f:
         raise ApiError(404, "File not found")
     if "shared" in ctx.body:
-        ctx.c.execute("UPDATE files SET shared=? WHERE id=?", (1 if ctx.body.get("shared") else 0, id))
+        ctx.c.execute("UPDATE files SET shared=? WHERE id=?", (1 if ctx.body.get("shared") and f["entity"] != "post" else 0, id))
     if "name" in ctx.body:
         ctx.c.execute("UPDATE files SET name=? WHERE id=?", (clean_filename(ctx.body["name"]), id))
         sniff_ext = ctx.body["name"].rsplit(".", 1)[-1].lower() if "." in ctx.body["name"] else ""
@@ -2107,7 +2980,7 @@ def r_file_update(ctx, id):
     return {"ok": True}
 
 
-@route("DELETE", r"/api/files/(?P<id>\d+)")
+@route("DELETE", r"/api/files/(?P<id>\d+)", perm="files_upload")
 def r_file_delete(ctx, id):
     f = one(ctx.c, "SELECT * FROM files WHERE id=?", (id,))
     if not f:
@@ -2125,6 +2998,8 @@ def file_allowed_for(c, user, f):
     if user["role"] in ("director", "staff"):
         return True
     if user["role"] != "client" or not f["shared"]:
+        return False
+    if f["entity"] == "post":  # social post images are internal
         return False
     if f["entity"] != "client":  # a file on a deadline or meeting is only visible while that deadline or meeting is shared too
         table = "items" if f["entity"] == "item" else "meetings"
@@ -2179,7 +3054,7 @@ def r_portal_file_delete(ctx, id):
 
 
 # ---------------------------------------------------------------- fewer clicks: snooze, quick add, standard deadlines, search
-@route("POST", r"/api/items/(?P<id>\d+)/snooze")
+@route("POST", r"/api/items/(?P<id>\d+)/snooze", perm="items_edit")
 def r_item_snooze(ctx, id):
     it = one(ctx.c, "SELECT * FROM items WHERE id=?", (id,))
     if not it or it["status"] == "done":
@@ -2433,7 +3308,7 @@ def parse_quick(c, text, user):
     return out
 
 
-@route("POST", r"/api/quick-add")
+@route("POST", r"/api/quick-add", perm="items_edit")
 def r_quick_add(ctx):
     q = parse_quick(ctx.c, ctx.body.get("text", ""), ctx.user)
     if ctx.body.get("preview"):
@@ -2472,7 +3347,7 @@ def r_std_list(ctx, id):
             for a, b, r in STANDARD_DEADLINES if b in own]
 
 
-@route("POST", r"/api/clients/(?P<id>\d+)/standard-deadlines")
+@route("POST", r"/api/clients/(?P<id>\d+)/standard-deadlines", perm="items_edit")
 def r_std_create(ctx, id):
     if not one(ctx.c, "SELECT id FROM clients WHERE id=?", (id,)):
         raise ApiError(404, "Client not found")
@@ -2517,15 +3392,66 @@ def month_floor(d):
     return d.replace(day=1)
 
 
-@route("GET", r"/api/reports")
+def report_filters(ctx):
+    """Reads the report filters. Returns (filters for the screen, SQL for items, args, SQL for clients, args)."""
+    f = {k: q1(ctx, k).strip() for k in ("client", "am", "industry", "service", "client_status", "status", "from", "to")}
+    cw, ca = [], []
+    if f["client"].isdigit():
+        cw.append("cl.id=?"); ca.append(int(f["client"]))
+    elif f["client"]:
+        f["client"] = ""
+    if f["am"] == "none":
+        cw.append("cl.owner_id IS NULL")
+    elif f["am"].isdigit():
+        cw.append("cl.owner_id=?"); ca.append(int(f["am"]))
+    else:
+        f["am"] = ""
+    if f["industry"]:
+        cw.append("cl.industry=? COLLATE NOCASE"); ca.append(f["industry"][:80])
+    if f["client_status"] in CLIENT_STATUS:
+        cw.append("cl.status=?"); ca.append(f["client_status"])
+    else:
+        f["client_status"] = ""
+    iw, ia = [], []
+    if cw:
+        iw.append("i.client_id IN (SELECT cl.id FROM clients cl WHERE %s)" % " AND ".join(cw)); ia += ca
+    if f["service"] in SERVICES:
+        iw.append("i.service=?"); ia.append(f["service"])
+    else:
+        f["service"] = ""
+    for k in ("from", "to"):
+        if f[k] and not DATE_RE.match(f[k]):
+            raise ApiError(400, "Dates must look like 2026-12-31")
+    if f["from"] and f["to"] and f["from"] > f["to"]:
+        raise ApiError(400, "The start date is after the end date")
+    if f["status"] not in ("open", "overdue", "done", "all"):
+        f["status"] = "all"
+    return f, iw, ia, cw, ca
+
+
+@route("GET", r"/api/reports", perm="reports_view")
 def r_reports(ctx):
     c = ctx.c
     t = today_local()
+    T = t.isoformat()
+    f, iw, ia, cw, ca = report_filters(ctx)
     months = I({"m": q1(ctx, "months", "6")}, "m", 6)
     months = max(1, min(months, 24))
-    start = _add_months(month_floor(t), -(months - 1))
-    start_s = start.isoformat()
+    if f["from"]:
+        start = dt.date.fromisoformat(f["from"])
+    else:
+        start = _add_months(month_floor(t), -(months - 1))
+    end = dt.date.fromisoformat(f["to"]) if f["to"] else None
+    start_s, end_s = start.isoformat(), (end.isoformat() if end else "9999-12-31")
+    last = end or t
+    months = max(1, min(24, (last.year - start.year) * 12 + last.month - start.month + 1))
     tz = TZ()
+    # items in the period that match the filters
+    W = lambda extra: " AND ".join(["i.due_date>=?", "i.due_date<=?"] + iw + extra)
+    A = [start_s, end_s] + ia
+    # open work is counted whatever its due date, unless a date range was chosen
+    OW = " AND ".join(iw + (["i.due_date>=?", "i.due_date<=?"] if (f["from"] or f["to"]) else [])) or "1=1"
+    OA = ia + ([start_s, end_s] if (f["from"] or f["to"]) else [])
 
     def local_date(utc_s):
         if not utc_s:
@@ -2533,67 +3459,86 @@ def r_reports(ctx):
         return dt.datetime.strptime(utc_s, "%Y-%m-%d %H:%M:%S").replace(tzinfo=dt.timezone.utc).astimezone(tz).date().isoformat()
 
     done = rows(c, """SELECT i.id,i.title,i.due_date,i.completed_at,i.owner_id,i.service,i.client_id FROM items i
-                      WHERE i.status='done' AND i.completed_at IS NOT NULL AND i.due_date>=?""", (start_s,))
+                      WHERE i.status='done' AND i.completed_at IS NOT NULL AND """ + W([]), A)
+    with_assignees(c, done)
     for d in done:
         d["done_on"] = local_date(d["completed_at"])
         d["on_time"] = d["done_on"] <= d["due_date"] if d["done_on"] else None
     by_month = {}
     for i in range(months):
-        m = _add_months(start, i).strftime("%Y-%m")
+        m = _add_months(month_floor(start), i).strftime("%Y-%m")
         by_month[m] = {"month": m, "on_time": 0, "late": 0, "open_overdue": 0}
     for d in done:
         k = d["due_date"][:7]
         if k in by_month:
             by_month[k]["on_time" if d["on_time"] else "late"] += 1
-    for r in rows(c, "SELECT due_date FROM items WHERE status!='done' AND due_date<? AND due_date>=?", (t.isoformat(), start_s)):
+    for r in rows(c, "SELECT i.due_date FROM items i WHERE i.status!='done' AND i.due_date<? AND " + W([]), [T] + A):
         k = r["due_date"][:7]
         if k in by_month:
             by_month[k]["open_overdue"] += 1
     total_done = len(done)
     on_time = sum(1 for d in done if d["on_time"])
-    open_n = one(c, "SELECT COUNT(*) n FROM items WHERE status!='done'")["n"]
-    overdue_n = one(c, "SELECT COUNT(*) n FROM items WHERE status!='done' AND due_date<?", (t.isoformat(),))["n"]
+    open_n = one(c, "SELECT COUNT(*) n FROM items i WHERE i.status!='done' AND " + OW, OA)["n"]
+    overdue_n = one(c, "SELECT COUNT(*) n FROM items i WHERE i.status!='done' AND i.due_date<? AND " + OW, [T] + OA)["n"]
 
     people = rows(c, "SELECT id,name FROM users WHERE active=1 AND role!='client' ORDER BY name")
     t7 = (t + dt.timedelta(days=7)).isoformat()
     for p in people:
-        p["open"] = one(c, "SELECT COUNT(*) n FROM items WHERE owner_id=? AND status!='done'", (p["id"],))["n"]
-        p["overdue"] = one(c, "SELECT COUNT(*) n FROM items WHERE owner_id=? AND status!='done' AND due_date<?", (p["id"], t.isoformat()))["n"]
-        p["next7"] = one(c, "SELECT COUNT(*) n FROM items WHERE owner_id=? AND status!='done' AND due_date>=? AND due_date<=?", (p["id"], t.isoformat(), t7))["n"]
-        mine = [d for d in done if d["owner_id"] == p["id"]]
-        p["done"] = len(mine)
-        p["on_time_pct"] = round(100 * sum(1 for d in mine if d["on_time"]) / len(mine)) if mine else None
-        p["meetings"] = one(c, "SELECT COUNT(*) n FROM meetings WHERE owner_id=? AND status!='cancelled' AND substr(start,1,10)>=?", (p["id"], start_s))["n"]
+        mine = asg("%d" % p["id"])
+        p["open"] = one(c, "SELECT COUNT(*) n FROM items i WHERE %s AND i.status!='done' AND %s" % (mine, OW), OA)["n"]
+        p["overdue"] = one(c, "SELECT COUNT(*) n FROM items i WHERE %s AND i.status!='done' AND i.due_date<? AND %s" % (mine, OW), [T] + OA)["n"]
+        p["next7"] = one(c, "SELECT COUNT(*) n FROM items i WHERE %s AND i.status!='done' AND i.due_date>=? AND i.due_date<=? AND %s" % (mine, OW), [T, t7] + OA)["n"]
+        dm = [d for d in done if p["id"] in d["assignee_ids"]]
+        p["done"] = len(dm)
+        p["on_time_pct"] = round(100 * sum(1 for d in dm if d["on_time"]) / len(dm)) if dm else None
+        p["meetings"] = one(c, "SELECT COUNT(*) n FROM meetings WHERE owner_id=? AND status!='cancelled' AND substr(start,1,10)>=? AND substr(start,1,10)<=?", (p["id"], start_s, end_s))["n"]
+        p["clients"] = one(c, "SELECT COUNT(*) n FROM clients WHERE owner_id=? AND status!='archived'", (p["id"],))["n"]
 
-    clients = rows(c, "SELECT id,name,status,type FROM clients WHERE status!='archived' ORDER BY name")
+    csql = "SELECT cl.id,cl.name,cl.status,cl.type,cl.industry,cl.owner_id,u.name owner_name FROM clients cl LEFT JOIN users u ON u.id=cl.owner_id WHERE "
+    if f["client_status"]:
+        clients = rows(c, csql + " AND ".join(cw) + " ORDER BY cl.name COLLATE NOCASE", ca)
+    else:
+        clients = rows(c, csql + " AND ".join(["cl.status!='archived'"] + cw) + " ORDER BY cl.name COLLATE NOCASE", ca)
+    svc_sql = "i.service=? AND " if f["service"] else ""
+    svc_arg = [f["service"]] if f["service"] else []
     for cl in clients:
         cid = cl["id"]
-        cl["open"] = one(c, "SELECT COUNT(*) n FROM items WHERE client_id=? AND status!='done'", (cid,))["n"]
-        cl["overdue"] = one(c, "SELECT COUNT(*) n FROM items WHERE client_id=? AND status!='done' AND due_date<?", (cid, t.isoformat()))["n"]
-        nxt = one(c, "SELECT due_date,title FROM items WHERE client_id=? AND status!='done' ORDER BY due_date LIMIT 1", (cid,))
+        cl["open"] = one(c, "SELECT COUNT(*) n FROM items i WHERE %si.client_id=? AND i.status!='done'" % svc_sql, svc_arg + [cid])["n"]
+        cl["overdue"] = one(c, "SELECT COUNT(*) n FROM items i WHERE %si.client_id=? AND i.status!='done' AND i.due_date<?" % svc_sql, svc_arg + [cid, T])["n"]
+        nxt = one(c, "SELECT due_date,title FROM items i WHERE %si.client_id=? AND i.status!='done' ORDER BY due_date LIMIT 1" % svc_sql, svc_arg + [cid])
         cl["next_due"] = nxt["due_date"] if nxt else ""
         cl["next_title"] = nxt["title"] if nxt else ""
         mine = [d for d in done if d["client_id"] == cid]
         cl["done"] = len(mine)
         cl["on_time_pct"] = round(100 * sum(1 for d in mine if d["on_time"]) / len(mine)) if mine else None
-        cl["meetings"] = one(c, "SELECT COUNT(*) n FROM meetings WHERE client_id=? AND status!='cancelled' AND substr(start,1,10)>=?", (cid, start_s))["n"]
+        cl["meetings"] = one(c, "SELECT COUNT(*) n FROM meetings WHERE client_id=? AND status!='cancelled' AND substr(start,1,10)>=? AND substr(start,1,10)<=?", (cid, start_s, end_s))["n"]
         cl["files"] = one(c, "SELECT COUNT(*) n FROM files WHERE (entity='client' AND entity_id=?)", (cid,))["n"]
         cl["services"] = [r["service"] for r in rows(c, "SELECT service FROM client_services WHERE client_id=? ORDER BY service", (cid,))]
 
     services = {}
     for svc in SERVICES:
-        services[svc] = {"service": svc, "open": 0, "overdue": 0, "done": 0, "on_time": 0}
-    for r in rows(c, "SELECT service,due_date FROM items WHERE status!='done' AND service!=''"):
+        if not f["service"] or svc == f["service"]:
+            services[svc] = {"service": svc, "open": 0, "overdue": 0, "done": 0, "on_time": 0}
+    for r in rows(c, "SELECT i.service,i.due_date FROM items i WHERE i.status!='done' AND i.service!='' AND " + OW, OA):
         if r["service"] in services:
             services[r["service"]]["open"] += 1
-            if r["due_date"] < t.isoformat():
+            if r["due_date"] < T:
                 services[r["service"]]["overdue"] += 1
     for d in done:
         if d["service"] in services:
             services[d["service"]]["done"] += 1
             services[d["service"]]["on_time"] += 1 if d["on_time"] else 0
 
-    posts = rows(c, "SELECT scheduled_date,platform,status FROM posts WHERE scheduled_date>=?", (start_s,))
+    # the list of deadlines and tasks behind the numbers, with the status filter
+    st_sql = {"open": ["i.status!='done'"], "overdue": ["i.status!='done'", "i.due_date<'%s'" % T], "done": ["i.status='done'"], "all": []}[f["status"]]
+    item_list = rows(c, ITEM_SQL + " WHERE " + W(st_sql) + " ORDER BY i.due_date, i.id LIMIT 1000", A)
+    with_assignees(c, item_list)
+    for it in item_list:
+        it["state"] = "done" if it["status"] == "done" else ("overdue" if it["due_date"] < T else ("in progress" if it["status"] == "in_progress" else "open"))
+        for k in ("notes",):
+            it.pop(k, None)
+
+    posts = rows(c, "SELECT scheduled_date,platform,status FROM posts WHERE scheduled_date>=? AND scheduled_date<=?", (start_s, end_s))
     post_months = {}
     for p in posts:
         k = p["scheduled_date"][:7]
@@ -2602,16 +3547,212 @@ def r_reports(ctx):
         for plat in ("Facebook", "Instagram"):
             if p["platform"] in (plat, "Both"):
                 e[plat] += 1
-    meets = rows(c, "SELECT substr(start,1,7) m, COUNT(*) n FROM meetings WHERE status!='cancelled' AND substr(start,1,10)>=? GROUP BY 1 ORDER BY 1", (start_s,))
+    mw, ma = ["status!='cancelled'", "substr(start,1,10)>=?", "substr(start,1,10)<=?"], [start_s, end_s]
+    if cw:
+        mw.append("client_id IN (SELECT cl.id FROM clients cl WHERE %s)" % " AND ".join(cw)); ma += ca
+    meets = rows(c, "SELECT substr(start,1,7) m, COUNT(*) n FROM meetings WHERE %s GROUP BY 1 ORDER BY 1" % " AND ".join(mw), ma)
+    cl_count = lambda st: one(c, "SELECT COUNT(*) n FROM clients cl WHERE " + " AND ".join(["cl.status=?"] + cw), [st] + ca)["n"]
     return {
-        "generated": now_local().strftime("%Y-%m-%d %H:%M"), "from": start_s, "months": months, "today": t.isoformat(),
+        "generated": now_local().strftime("%Y-%m-%d %H:%M"), "from": start_s, "to": end.isoformat() if end else "", "months": months, "today": T,
+        "filters": f, "filtered": any(f[k] for k in ("client", "am", "industry", "service", "client_status", "from", "to")) or f["status"] != "all",
         "summary": {"open": open_n, "overdue": overdue_n, "done": total_done, "on_time_pct": round(100 * on_time / total_done) if total_done else None,
-                    "clients_active": one(c, "SELECT COUNT(*) n FROM clients WHERE status='active'")["n"],
-                    "prospects": one(c, "SELECT COUNT(*) n FROM clients WHERE status='prospect'")["n"],
+                    "clients_active": cl_count("active"), "prospects": cl_count("prospect"),
                     "meetings": sum(m["n"] for m in meets), "posts_done": sum(1 for p in posts if p["status"] == "posted")},
         "by_month": list(by_month.values()), "people": people, "clients": clients, "services": list(services.values()),
+        "items": item_list,
         "posts": sorted(post_months.values(), key=lambda e: e["month"]), "meetings_by_month": meets,
     }
+
+
+# ---------------------------------------------------------------- update 4: to-do lists, roles, social workflow
+def todo_out(c, rs):
+    names = {r["id"]: r["name"] for r in c.execute("SELECT id,name FROM users")}
+    for r in rs:
+        r["by_name"] = names.get(r["user_id"], "")
+        r["done_by_name"] = names.get(r["done_by"], "") if r["done_by"] else ""
+    return rs
+
+
+@route("GET", r"/api/todos")
+def r_todos(ctx):
+    """The homepage to-do card: my own list, the team's shared list, and the deadlines and tasks assigned to me."""
+    c, uid = ctx.c, ctx.user["id"]
+    week_ago = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=7)).strftime("%Y-%m-%d %H:%M:%S")
+    order = " ORDER BY done, (due_date IS NULL OR due_date=''), due_date, id"
+    mine = rows(c, "SELECT * FROM todos WHERE shared=0 AND user_id=? AND (done=0 OR done_at>=?)" + order, (uid, week_ago))
+    shared = rows(c, "SELECT * FROM todos WHERE shared=1 AND (done=0 OR done_at>=?)" + order, (week_ago,))
+    assigned = with_assignees(c, rows(c, ITEM_SQL + " WHERE i.status!='done' AND " + asg("?") + " ORDER BY i.due_date, i.id LIMIT 100", (uid, uid)))
+    return {"mine": todo_out(c, mine), "shared": todo_out(c, shared), "assigned": assigned,
+            "can_shared": int("shared_todos" in user_perms(c, ctx.user))}
+
+
+def todo_for(ctx, id):
+    t = one(ctx.c, "SELECT * FROM todos WHERE id=?", (id,))
+    if not t or (not t["shared"] and t["user_id"] != ctx.user["id"]):
+        raise ApiError(404, "To-do not found")  # a personal list is private: same answer as "missing"
+    if t["shared"]:
+        need_perm(ctx, "shared_todos")
+    return t
+
+
+@route("POST", r"/api/todos")
+def r_todo_new(ctx):
+    shared = B(ctx.body, "shared")
+    if shared:
+        need_perm(ctx, "shared_todos")
+    if one(ctx.c, "SELECT COUNT(*) n FROM todos WHERE user_id=? AND done=0", (ctx.user["id"],))["n"] >= 500:
+        raise ApiError(400, "Your to-do list is full. Tick some off first.")
+    cur = ctx.c.execute("INSERT INTO todos(user_id,shared,title,due_date,created) VALUES(?,?,?,?,?)",
+                        (ctx.user["id"], shared, S(ctx.body, "title", 200, True), D(ctx.body, "due_date") or None, utcnow_s()))
+    return {"id": cur.lastrowid}
+
+
+@route("PUT", r"/api/todos/(?P<id>\d+)")
+def r_todo_edit(ctx, id):
+    t = todo_for(ctx, id)
+    b = ctx.body
+    title = S(b, "title", 200, True) if "title" in b else t["title"]
+    due = (D(b, "due_date") or None) if "due_date" in b else t["due_date"]
+    done = B(b, "done", t["done"]) if "done" in b else t["done"]
+    done_at, done_by = t["done_at"], t["done_by"]
+    if done and not t["done"]:
+        done_at, done_by = utcnow_s(), ctx.user["id"]
+    elif not done:
+        done_at, done_by = None, None
+    ctx.c.execute("UPDATE todos SET title=?, due_date=?, done=?, done_at=?, done_by=? WHERE id=?", (title, due, done, done_at, done_by, id))
+    return {"ok": True}
+
+
+@route("DELETE", r"/api/todos/(?P<id>\d+)")
+def r_todo_del(ctx, id):
+    t = todo_for(ctx, id)
+    if t["shared"] and t["user_id"] != ctx.user["id"] and ctx.user["role"] != "director":
+        raise ApiError(403, "Only the person who added it, or a director, can remove a shared to-do. You can tick it off instead.")
+    ctx.c.execute("DELETE FROM todos WHERE id=?", (id,))
+    return {"ok": True}
+
+
+# ----- roles and permissions (directors)
+@route("GET", r"/api/roles")
+def r_roles(ctx):
+    need_director(ctx)
+    out = [{"key": "director", "name": "Director / Admin", "perms": PERM_KEYS, "builtin": 1, "locked": 1,
+            "users": one(ctx.c, "SELECT COUNT(*) n FROM users WHERE role='director' AND active=1")["n"]}]
+    for r in rows(ctx.c, "SELECT * FROM roles ORDER BY builtin DESC, CASE key WHEN 'manager' THEN 1 WHEN 'account_manager' THEN 2 WHEN 'staff' THEN 3 WHEN 'readonly' THEN 4 ELSE 5 END, name COLLATE NOCASE"):
+        r["perms"] = [p for p in json.loads(r["perms"] or "[]") if p in PERM_KEYS]
+        r["locked"] = 0
+        r["users"] = one(ctx.c, "SELECT COUNT(*) n FROM users WHERE role='staff' AND active=1 AND role_key=?", (r["key"],))["n"]
+        out.append(r)
+    return {"roles": out, "permissions": [{"key": k, "label": l} for k, l in PERMISSIONS]}
+
+
+def role_perms_from(ctx):
+    perms = ctx.body.get("perms", [])
+    if not isinstance(perms, list) or any(p not in PERM_KEYS for p in perms):
+        raise ApiError(400, "Unknown permission")
+    return [p for p in PERM_KEYS if p in perms]
+
+
+@route("POST", r"/api/roles")
+def r_role_new(ctx):
+    need_director(ctx)
+    name = S(ctx.body, "name", 40, True)
+    base = re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_")[:30] or "role"
+    if one(ctx.c, "SELECT 1 FROM roles WHERE name=? COLLATE NOCASE", (name,)) or name.lower() in ("director", "director / admin", "client"):
+        raise ApiError(400, "There is already a role with that name")
+    key, n = "c_" + base, 2
+    while one(ctx.c, "SELECT 1 FROM roles WHERE key=?", (key,)):
+        key, n = "c_%s_%d" % (base, n), n + 1
+    ctx.c.execute("INSERT INTO roles(key,name,perms,builtin,created) VALUES(?,?,?,0,?)", (key, name, json.dumps(role_perms_from(ctx)), utcnow_s()))
+    log_act(ctx.c, ctx.user["id"], "Added role: " + name)
+    return {"key": key}
+
+
+@route("PUT", r"/api/roles/(?P<key>[a-z0-9_]{1,40})")
+def r_role_edit(ctx, key):
+    need_director(ctx)
+    r = one(ctx.c, "SELECT * FROM roles WHERE key=?", (key,))
+    if not r:
+        raise ApiError(404, "Role not found")
+    name = S(ctx.body, "name", 40) or r["name"]
+    if name.lower() != r["name"].lower() and one(ctx.c, "SELECT 1 FROM roles WHERE name=? COLLATE NOCASE AND key!=?", (name, key)):
+        raise ApiError(400, "There is already a role with that name")
+    perms = role_perms_from(ctx) if "perms" in ctx.body else json.loads(r["perms"] or "[]")
+    ctx.c.execute("UPDATE roles SET name=?, perms=? WHERE key=?", (name, json.dumps(perms), key))
+    log_act(ctx.c, ctx.user["id"], "Changed role %s: %s" % (name, ", ".join(perms) or "no permissions"))
+    return {"ok": True}
+
+
+@route("DELETE", r"/api/roles/(?P<key>[a-z0-9_]{1,40})")
+def r_role_del(ctx, key):
+    need_director(ctx)
+    r = one(ctx.c, "SELECT * FROM roles WHERE key=?", (key,))
+    if not r:
+        raise ApiError(404, "Role not found")
+    if r["builtin"]:
+        raise ApiError(400, "The standard roles cannot be removed. You can change what they allow.")
+    n = one(ctx.c, "SELECT COUNT(*) n FROM users WHERE role='staff' AND role_key=?", (key,))["n"]
+    if n:
+        raise ApiError(400, "%d login%s still use%s this role. Give them another role first." % (n, "" if n == 1 else "s", "s" if n == 1 else ""))
+    ctx.c.execute("DELETE FROM roles WHERE key=?", (key,))
+    log_act(ctx.c, ctx.user["id"], "Removed role: " + r["name"])
+    return {"ok": True}
+
+
+# ----- social media workflow: responsible person and deadline per stage
+def social_flow(c):
+    flow = json.loads(json.dumps(DEFAULT_SOCIAL_FLOW))
+    r = one(c, "SELECT v FROM kv WHERE k='social_flow'")
+    if r:
+        try:
+            saved = json.loads(r["v"])
+            for st in SOCIAL_STAGES:
+                if isinstance(saved.get(st), dict):
+                    flow[st].update({k: saved[st][k] for k in ("user_id", "days") if k in saved[st]})
+        except ValueError:
+            pass
+    for st in SOCIAL_STAGES:  # someone who left is no longer picked
+        uid = flow[st].get("user_id")
+        if uid and not one(c, "SELECT 1 FROM users WHERE id=? AND active=1 AND role!='client'", (uid,)):
+            flow[st]["user_id"] = None
+    flow["posted"]["days"] = None
+    return flow
+
+
+@route("GET", r"/api/social/workflow")
+def r_social_flow(ctx):
+    return social_flow(ctx.c)
+
+
+@route("PUT", r"/api/social/workflow")
+def r_social_flow_save(ctx):
+    need_director(ctx)
+    out = {}
+    for st in SOCIAL_STAGES:
+        v = ctx.body.get(st) or {}
+        if not isinstance(v, dict):
+            raise ApiError(400, "Invalid workflow")
+        uid = valid_user_id(ctx.c, I(v, "user_id"))
+        days = None
+        if st != "posted":
+            days = I(v, "days", DEFAULT_SOCIAL_FLOW[st]["days"])
+            if days is None or days < 0 or days > 90:
+                raise ApiError(400, "Days per stage must be between 0 and 90")
+        out[st] = {"user_id": uid, "days": days}
+    ctx.c.execute("INSERT OR REPLACE INTO kv(k,v) VALUES('social_flow',?)", (json.dumps(out),))
+    log_act(ctx.c, ctx.user["id"], "Changed the social media workflow")
+    return social_flow(ctx.c)
+
+
+def stage_deadline(flow, stage, scheduled):
+    """When a post must leave this stage: today + the stage's days, but never later than the date it goes out."""
+    days = flow.get(stage, {}).get("days")
+    if stage == "posted" or days is None:
+        return None
+    d = today_local() + dt.timedelta(days=int(days))
+    if scheduled and stage in ("idea", "draft", "approved"):
+        d = min(d, dt.date.fromisoformat(scheduled))
+    return d.isoformat()
 
 
 # ---------------------------------------------------------------- full backup download (needs the password again)
@@ -2966,8 +4107,10 @@ class Handler(BaseHTTPRequestHandler):
                         if needs_2fa_setup(user) and path not in ("/api/me", "/api/logout", "/api/password", "/api/2fa/setup", "/api/2fa/enable"):
                             raise ApiError(403, "Please set up two-step verification first")
                     ctx = Ctx(c, user, body, query, self)
+                    if getattr(fn, "perm", None) and user and user["role"] != "client":
+                        need_perm(ctx, fn.perm)
                     ctx.raw = getattr(self, "_raw", b"")
-                    result = fn(ctx, **{k: int(v) for k, v in mt.groupdict().items()})
+                    result = fn(ctx, **{k: (int(v) if v.isdigit() else v) for k, v in mt.groupdict().items()})
                     c.commit()
                     return self._send(200, result)
                 except ApiError:

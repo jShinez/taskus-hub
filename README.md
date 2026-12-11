@@ -25,11 +25,24 @@ Stop it by closing the window (or Ctrl+C). To keep alerts running, leave it runn
 - **Alerts** - in-app bell; urgent items and a 07:30 morning summary by email and WhatsApp;
   a calendar link for your phone; a record of everything sent and every change made.
 - **Client portal** - clients see only deadlines/meetings you tick "show to client", and can send requests.
-- **Roles** - Director (everything, logins, settings), Staff, Client.
+- **Roles** - Director / Admin (everything, logins, roles, settings), Manager, Account Manager, Staff, Read-only, your own roles, and Client.
 
 ## Connect email and WhatsApp (Settings > Company settings)
 Until connected, alerts show as "Preview" in Alerts > Emails & WhatsApp. Nothing is lost.
-- **Gmail**: use a Gmail address, turn on 2-Step Verification, create an *App password*, paste it in.
+- **Gmail**: turn on 2-Step Verification, create an *App password*, and put it in Render > Environment as
+  `HUB_GMAIL_APP_PASSWORD` with the mailbox in `HUB_GMAIL_ADDRESS` (or type it in Settings when running on a Mac).
+  "Send as" can be an alias such as hub@taskuscs.com; "Client replies go to" sets the Reply-To for client emails.
+
+## Email to clients
+- Client page > Edit: **Language for emails** (NL or EN) and **Email allowed** (records who ticked it and when).
+- Meeting: tick **Email the client an invitation**. The main contact and any email addresses under "Others attending"
+  get an invitation with a calendar file, then a new one if the time or place changes, a cancellation if it is
+  cancelled or deleted, and a reminder 24 hours before (only between 07:00 and 20:00).
+- **Email client** button on the client page: a one-off email, only to that client's own addresses, signed with your name.
+- **Create login** emails a welcome link (valid 72 hours) to choose a password; **Welcome email** sends it again.
+- Every meeting email has a stop link; clients can also switch emails off or on in their portal.
+- Limits: 30 client emails an hour and 300 a day (Render env `HUB_CLIENT_MAIL_HOUR` / `HUB_CLIENT_MAIL_DAY`).
+  Over the limit an email waits and goes out by itself when there is room. Welcome emails are never held.
 - **WhatsApp**: needs a WhatsApp Business Cloud API account (Meta). Paste the Phone number ID and
   token. To message people first you need an approved template with one variable.
 
@@ -53,7 +66,7 @@ Until connected, alerts show as "Preview" in Alerts > Emails & WhatsApp. Nothing
 - "Settings > Remove sample data" deletes only the SAMPLE clients.
 
 ## Check it works
-`python3 tests/test_api.py` runs 109 automatic checks on a temporary copy.
+`python3 tests/test_api.py` runs 420 automatic checks on a temporary copy.
 
 ## Files
 server.py (the whole system) - static/ (screens) - data/ (your database, created on first run) - tests/
@@ -65,3 +78,19 @@ server.py (the whole system) - static/ (screens) - data/ (your database, created
 - "Take the tour" button in the sidebar: a six-step guided tour for showing the software to clients.
 - Splash screen and logo app icon when added to a phone home screen.
 - Data, alerts, logins and permissions are unchanged from version 1. The only server change is one extra number on the dashboard (open_items).
+
+## Update 4 (11 December 2026)
+- **Today page**: a To-do card with three tabs: My list (private), Shared (the whole team) and Assigned to me (your open deadlines and tasks).
+  Ticked to-dos stay visible for 7 days. Beside it, a Clients card with the total number of clients and every client name.
+- **Industry** on a client is now a list (Retail, Banking / Finance, Mining, Construction, Hospitality, Healthcare, Oil and Gas, Education,
+  Transport / Logistics, Agriculture, IT, Other). "+ Add a new industry" adds one for everyone. Industries already typed on clients stay in the list.
+- **By account manager**: the Clients page filters by account manager and industry, can group the cards by account manager, and shows the count.
+  Deadlines & tasks has a filter "Clients of ...".
+- **Several people per deadline or task**: tick one or more people. Everyone ticked gets the reminders and sees it under Mine. Existing items keep their owner.
+- **Report filters**: client, account manager, industry, service, client status, status (not done, overdue, done) and a date range, plus a list of
+  the matching deadlines and tasks with CSV export.
+- **Social media**: images on a post (up to 10, never shown to clients), a thumbnail on the board, and a **Workflow** button (directors):
+  a responsible person and a number of days per stage. Moving a post on hands it to that person with a stage deadline; a person or date picked by hand wins.
+  Starting days: Idea 3, Draft 2, Approved 2. Late stages remind the responsible person.
+- **Roles and permissions** (Team & logins): tick what each role may do, add your own roles. Directors always have everything and are the only ones
+  who manage logins, roles and settings. Staff logins made before this update became Manager, so they keep everything they could do.

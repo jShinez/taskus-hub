@@ -438,3 +438,22 @@ tr.click{cursor:pointer}tr.click:hover{background:#F3F9F9}
   .card,.stat{box-shadow:none!important;border:1px solid #ccd6d9!important;break-inside:avoid}
   @page{margin:14mm}
 }
+
+/* Update 4: to-do lists, clients at a glance, roles, social images */
+.mb-s{margin-bottom:8px}
+.count-line{margin:-4px 0 12px;font-size:14px}
+.todo .card-head{gap:10px;flex-wrap:wrap}
+.todo .tabs button{padding:5px 10px;font-size:13px}
+.todo-add{display:flex;gap:8px;padding:12px 18px 6px;flex-wrap:wrap}
+.todo-add input[type=text]{flex:1;min-width:160px}
+.todo-add input[type=date]{width:auto}
+.clients-glance .big-n{font-size:40px;font-weight:700;color:var(--ink);line-height:1.1}
+.clients-glance .big-n span{font-size:15px;font-weight:500;color:var(--muted);margin-left:8px}
+.clients-glance .chip{text-decoration:none}
+.clients-glance .chip:hover{border-color:var(--teal,#1B8A8F)}
+.post-img{display:block;width:100%;height:120px;object-fit:cover;border-radius:8px;margin-bottom:8px;cursor:pointer;background:var(--cream2)}
+.tiny.late{color:var(--red);font-weight:500}
+table.roles th.center,table.roles td.center{text-align:center}
+table.roles td.center input{width:auto}
+.rep-filters select{min-width:120px}
+.rep-filters input[type=date]{width:auto;min-width:0}

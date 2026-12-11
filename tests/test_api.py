@@ -222,6 +222,8 @@ def main():
         shutil.rmtree(tmp, ignore_errors=True)
     security_checks()
     feature_checks()
+    messaging_checks()
+    update4_checks()
     print("\n%d passed, %d failed" % (PASS, FAIL))
     sys.exit(1 if FAIL else 0)
 
@@ -589,6 +591,427 @@ def feature_checks():
         BASE = old_base
 
 
+
+# ---------------------------------------------------------------- email to clients (a local mail catcher stands in for Gmail)
+import socket, socketserver, threading, email as emaillib
+from email import policy as emailpolicy
+
+
+class MailCatcher:
+    """Tiny SMTP server that keeps every message it receives."""
+    def __init__(self):
+        self.msgs, self.team, self.only_clients = [], [], False
+        catcher = self
+
+        class H(socketserver.StreamRequestHandler):
+            def handle(self):
+                w = lambda t: self.wfile.write((t + "\r\n").encode())
+                w("220 catcher")
+                rcpts, data = [], None
+                while True:
+                    line = self.rfile.readline()
+                    if not line:
+                        return
+                    cmd = line.decode(errors="ignore").strip()
+                    up = cmd.upper()
+                    if up.startswith(("EHLO", "HELO")):
+                        w("250 ok")
+                    elif up.startswith("MAIL"):
+                        rcpts = []; w("250 ok")
+                    elif up.startswith("RCPT"):
+                        rcpts.append(cmd.split(":", 1)[1].strip(" <>")); w("250 ok")
+                    elif up == "DATA":
+                        w("354 go"); buf = []
+                        while True:
+                            l = self.rfile.readline()
+                            if l in (b".\r\n", b".\n", b""):
+                                break
+                            buf.append(l[1:] if l.startswith(b"..") else l)
+                        if not (catcher.only_clients and all(r.endswith("@taskuscs.com") for r in rcpts)):
+                            catcher.msgs.append((rcpts, emaillib.message_from_bytes(b"".join(buf), policy=emailpolicy.default)))
+                        else:
+                            catcher.team.append(rcpts)
+                        w("250 queued")
+                    elif up == "QUIT":
+                        w("221 bye"); return
+                    else:
+                        w("250 ok")
+
+        socketserver.ThreadingTCPServer.allow_reuse_address = True
+        self.srv = socketserver.ThreadingTCPServer(("127.0.0.1", 0), H)
+        self.port = self.srv.server_address[1]
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+
+    def wait(self, n, secs=8):
+        end = time.time() + secs
+        while len(self.msgs) < n and time.time() < end:
+            time.sleep(.1)
+        return len(self.msgs) >= n
+
+
+def body_of(m):
+    part = m.get_body(preferencelist=("plain",))
+    return part.get_content() if part else ""
+
+
+def ics_of(m):
+    for p in m.iter_attachments():
+        if p.get_content_type() == "text/calendar":
+            c = p.get_content()
+            return c.decode() if isinstance(c, bytes) else c
+    return ""
+
+
+def messaging_checks():
+    global BASE
+    port = PORT + 5
+    old_base, BASE = BASE, "http://127.0.0.1:%d" % port
+    tmp = tempfile.mkdtemp()
+    mc = MailCatcher()
+    mc.only_clients = True
+    first = "First-password-2026"
+    env = dict(os.environ, HUB_DATA_DIR=tmp, HUB_PORT=str(port), HUB_HOST="127.0.0.1", HUB_NO_SAMPLE="1", HUB_INITIAL_PASSWORD=first,
+               HUB_REQUIRE_2FA="0", HUB_TEST_SMTP="127.0.0.1:%d" % mc.port, HUB_GMAIL_ADDRESS="Shine@taskuscs.com",
+               HUB_GMAIL_APP_PASSWORD="render-secret-pw", HUB_CLIENT_MAIL_HOUR="7", HUB_CLIENT_MAIL_HOURS="0-24",
+               HUB_PUBLIC_URL="https://hub.taskuscs.com")
+    os.makedirs(tmp, exist_ok=True)
+    json.dump({"gmail": {"enabled": True, "address": "old@taskuscs.com", "app_password": "old-disk-secret"}}, open(os.path.join(tmp, "config.json"), "w"))
+    srv = subprocess.Popen([sys.executable, os.path.join(ROOT, "server.py")], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    dbp = os.path.join(tmp, "taskus-hub.db")
+    try:
+        for _ in range(50):
+            try:
+                urllib.request.urlopen(BASE + "/healthz", timeout=1); break
+            except Exception:
+                time.sleep(.2)
+        print("\nEmail: settings and secrets")
+        d = Client(); d.call("POST", "/api/login", {"email": "shine@taskuscs.com", "password": first})
+        d.call("POST", "/api/password", {"old": first, "new": "Shine-mail-pass-2026"})
+        cfg = json.load(open(os.path.join(tmp, "config.json")))
+        check("password on Render wipes the copy on the disk", cfg["gmail"]["app_password"] == "" and "old-disk-secret" not in json.dumps(cfg))
+        s, r = d.call("GET", "/api/settings")
+        check("settings show the secret is on Render", r["gmail"]["password_on_render"] and r["gmail"]["address"] == "shine@taskuscs.com" and "render-secret" not in json.dumps(r))
+        s, r = d.call("PUT", "/api/settings", {"timezone": "America/Paramaribo", "reminder_days": [7, 3, 1, 0],
+                                                 "gmail": {"enabled": True, "app_password": "typed-in-pw", "from_address": "hub@taskuscs.com",
+                                                           "from_name": "TaskUs Corporate Services", "reply_to": "clients@taskuscs.com"}})
+        cfg = json.load(open(os.path.join(tmp, "config.json")))
+        check("sender alias and reply-to saved", s == 200 and cfg["gmail"]["from_address"] == "hub@taskuscs.com" and cfg["gmail"]["reply_to"] == "clients@taskuscs.com")
+        check("a typed password is not stored while Render has one", cfg["gmail"]["app_password"] == "")
+        s, r = d.call("PUT", "/api/settings", {"timezone": "America/Paramaribo", "reminder_days": [7], "gmail": {"enabled": True, "from_address": "hub@taskuscs.com", "reply_to": "not an email"}})
+        check("bad reply-to refused", s == 400)
+
+        print("\nEmail: client permission and meeting invitations")
+        s, r = d.call("POST", "/api/clients", {"name": "Palm Trading N.V.", "email": "info@palm.sr", "language": "EN"}); cid = r["id"]
+        d.call("POST", "/api/clients/%d/contacts" % cid, {"name": "Maria Palm", "email": "maria@palm.sr", "is_primary": True})
+        when = (dt.datetime.now(ZoneInfo("America/Paramaribo")) + dt.timedelta(days=3)).strftime("%Y-%m-%dT10:00")
+        later = (dt.datetime.now(ZoneInfo("America/Paramaribo")) + dt.timedelta(days=4)).strftime("%Y-%m-%dT14:30")
+        meet = {"title": "Year-end review", "start": when, "duration_min": 60, "client_id": cid, "location": "TaskUs office",
+                "external_attendees": "Jan Palm jan@palm.sr", "notify_client": True}
+        s, r = d.call("POST", "/api/meetings", meet)
+        check("no email while the client has not allowed it", s == 200 and r["client_mail"]["status"] == "skipped" and "not allowed" in r["client_mail"]["reason"], str(r))
+        time.sleep(.5); check("nothing reached the mail server", len(mc.msgs) == 0)
+        mid0 = r["id"]; d.call("DELETE", "/api/meetings/%d" % mid0)
+        s, r = d.call("PUT", "/api/clients/%d" % cid, {"name": "Palm Trading N.V.", "email": "info@palm.sr", "language": "EN", "email_ok": True})
+        s, c = d.call("GET", "/api/clients/%d" % cid)
+        check("permission recorded with who and when", c["email_ok"] == 1 and c["email_ok_note"].startswith("Allowed by Shine") and "unsub_token" not in c, c.get("email_ok_note"))
+        s, r = d.call("POST", "/api/meetings", meet); mid = r["id"]
+        check("invitation goes to main contact and other attendee", r["client_mail"]["status"] == "sending" and r["client_mail"]["to"] == ["maria@palm.sr", "jan@palm.sr"], str(r))
+        check("invitation email arrives", mc.wait(1))
+        rc, m = mc.msgs[-1]
+        ics = ics_of(m)
+        check("sent from the hub@ alias with sender name", "hub@taskuscs.com" in m["From"] and "TaskUs Corporate Services" in m["From"], m["From"])
+        check("client replies go to the shared inbox", m["Reply-To"] == "clients@taskuscs.com")
+        check("English client gets English text", m["Subject"].startswith("Invitation: Year-end review") and "Dear Maria," in body_of(m), m["Subject"])
+        check("calendar file attached as a request", "METHOD:REQUEST" in ics and "SEQUENCE:0" in ics and "UID:client-meeting-%d@taskus-hub" % mid in ics and "mailto:maria@palm.sr" in ics)
+        check("calendar time is in UTC (10:00 Suriname = 13:00 UTC)", "T130000Z" in ics, ics[:300])
+        check("stop link in the footer", "https://hub.taskuscs.com/#/unsubscribe/" in body_of(m))
+        check("there is also a branded version", m.get_body(preferencelist=("html",)) is not None)
+        check("both people received it", sorted(rc) == ["jan@palm.sr", "maria@palm.sr"], str(rc))
+        s, r = d.call("PUT", "/api/meetings/%d" % mid, dict(meet, agenda="internal notes"))
+        time.sleep(.6); check("saving without a time or place change sends nothing", len(mc.msgs) == 1 and r["client_mail"] is None)
+        s, r = d.call("PUT", "/api/meetings/%d" % mid, dict(meet, start=later))
+        check("changed time sends an update", r["client_mail"]["kind"] == "update" and mc.wait(2))
+        m = mc.msgs[-1][1]; check("update has the next sequence number", m["Subject"].startswith("Changed:") and "SEQUENCE:1" in ics_of(m) and "14:30" in body_of(m))
+        s, r = d.call("PUT", "/api/meetings/%d" % mid, dict(meet, start=later, status="cancelled"))
+        check("cancelling sends a cancellation", r["client_mail"]["kind"] == "cancel" and mc.wait(3))
+        m = mc.msgs[-1][1]; check("cancellation removes it from the calendar", "METHOD:CANCEL" in ics_of(m) and "STATUS:CANCELLED" in ics_of(m) and m["Subject"].startswith("Cancelled:"))
+        s, r = d.call("PUT", "/api/clients/%d" % cid, {"name": "Palm Trading N.V.", "email": "info@palm.sr", "language": "NL", "email_ok": True})
+        s, r = d.call("POST", "/api/meetings", dict(meet, title="BTW overleg")); mid2 = r["id"]
+        check("Dutch client gets Dutch text", mc.wait(4) and mc.msgs[-1][1]["Subject"].startswith("Uitnodiging: BTW overleg") and "Beste Maria," in body_of(mc.msgs[-1][1]))
+        s, r = d.call("DELETE", "/api/meetings/%d" % mid2)
+        check("deleting an emailed meeting sends a cancellation", r["client_mail"]["kind"] == "cancel" and mc.wait(5) and mc.msgs[-1][1]["Subject"].startswith("Afgezegd:"))
+
+        print("\nEmail: reminder 24 hours before")
+        soon = (dt.datetime.now(ZoneInfo("America/Paramaribo")) + dt.timedelta(hours=20)).strftime("%Y-%m-%dT%H:%M")
+        con = sqlite3.connect(dbp)
+        con.execute("""INSERT INTO meetings(client_id,title,start,duration_min,location,status,notify_client,client_invite,created)
+                       VALUES(?,?,?,60,'Online','scheduled',1,?,'x')""", (cid, "Payroll check", soon,
+                    json.dumps({"sent": True, "seq": 0, "to": ["maria@palm.sr"], "at": int(time.time()) - 13 * 3600})))
+        con.commit(); con.close()
+        n0 = len(mc.msgs)
+        d.call("POST", "/api/alerts/run")
+        check("reminder sent once", mc.wait(n0 + 1) and mc.msgs[-1][1]["Subject"].startswith("Herinnering: Payroll check"), mc.msgs[-1][1]["Subject"])
+        d.call("POST", "/api/alerts/run"); time.sleep(.5)
+        check("reminder not repeated", len(mc.msgs) == n0 + 1)
+
+        print("\nEmail: one-off emails and the sending limit")
+        n0 = len(mc.msgs)
+        s, r = d.call("POST", "/api/clients/%d/email" % cid, {"to": ["stranger@evil.test"], "subject": "Hi", "body": "x"})
+        check("one-off email only to the client's own addresses", s == 400)
+        s, r = d.call("POST", "/api/clients/%d/email" % cid, {"to": ["maria@palm.sr"], "subject": "Stukken BTW\r\nBcc: spy@evil.test", "body": "Beste Maria,\n\nGraag uw stukken."})
+        check("one-off email sent", s == 200 and r["status"] == "sent" and mc.wait(n0 + 1), str(r))
+        rc, m = mc.msgs[-1]
+        check("no header can be slipped in through the subject", rc == ["maria@palm.sr"] and m["Bcc"] is None and "\n" not in m["Subject"], str(rc))
+        check("one-off email signed with the sender's name, no stop link", "Shine" in body_of(m) and "unsubscribe" not in body_of(m))
+        con = sqlite3.connect(dbp); sent = con.execute("SELECT COUNT(*) FROM alert_log WHERE client_id IS NOT NULL AND status='sent' AND kind!='welcome'").fetchone()[0]; con.close()
+        s, r = d.call("POST", "/api/clients/%d/email" % cid, {"to": ["info@palm.sr"], "subject": "Over the limit", "body": "Test"})
+        check("over the hourly limit the email waits instead of sending", sent >= 7 and r["status"] == "queued", "%s %s" % (sent, r))
+        con = sqlite3.connect(dbp); con.execute("UPDATE alert_log SET created='2000-01-01 00:00:00' WHERE status='sent'"); con.commit(); con.close()
+        n0 = len(mc.msgs); d.call("POST", "/api/alerts/run")
+        check("waiting email goes out when there is room again", mc.wait(n0 + 1) and mc.msgs[-1][1]["Subject"] == "Over the limit")
+        con = sqlite3.connect(dbp); left = con.execute("SELECT COUNT(*) FROM alert_log WHERE status='queued' OR payload!=''").fetchone()[0]; con.close()
+        check("nothing left waiting, stored copy cleared", left == 0)
+        s, r = d.call("GET", "/api/alert-log")
+        check("sent-messages list shows the client", any(x.get("client_name") == "Palm Trading N.V." for x in r) and all("payload" not in x for x in r))
+
+        print("\nEmail: portal welcome")
+        n0 = len(mc.msgs)
+        s, r = d.call("POST", "/api/clients/%d/portal-user" % cid, {"name": "Maria Palm", "email": "maria@palm.sr"})
+        check("welcome email on its way", s == 200 and r["welcome"] == "sending" and mc.wait(n0 + 1))
+        m = mc.msgs[-1][1]; link = re.search(r"https://hub\.taskuscs\.com/#/reset/([A-Za-z0-9_\-]+)", body_of(m))
+        check("welcome email in Dutch with a set-password link", m["Subject"] == "Welkom bij het TaskUs klantenportaal" and link is not None)
+        con = sqlite3.connect(dbp); logged = con.execute("SELECT body FROM alert_log WHERE kind='welcome'").fetchall(); con.close()
+        check("the link is not kept in the sent-messages list", logged and all("/#/reset/" not in b[0] for b in logged))
+        n1 = len(mc.msgs)
+        s, r = Client().call("POST", "/api/password/reset", {"token": link.group(1), "new": "Maria-portal-pass-2026"})
+        check("client chooses a password with the welcome link", s == 200)
+        time.sleep(.8); check("no 'password was reset' warning for a first password", len(mc.msgs) == n1)
+        mp = Client(); s, r = mp.call("POST", "/api/login", {"email": "maria@palm.sr", "password": "Maria-portal-pass-2026"})
+        check("client logs in without a forced change", s == 200 and r["user"]["must_change"] == 0)
+        s, r = d.call("POST", "/api/users", {"name": "Sam Staff", "email": "sam@taskuscs.com", "role": "staff"}); spw = r["temp_password"]
+        st = Client(); st.call("POST", "/api/login", {"email": "sam@taskuscs.com", "password": spw}); st.call("POST", "/api/password", {"old": spw, "new": "Staff-mail-pass-2026"})
+        uid = [u for u in d.call("GET", "/api/users")[1] if u["email"] == "maria@palm.sr"][0]["id"]
+        s, r = st.call("POST", "/api/users/%d/welcome" % uid); check("only directors resend a welcome email", s == 403)
+        s, r = d.call("POST", "/api/users/%d/welcome" % uid); check("director resends a welcome email", s == 200 and r["welcome"] == "sending")
+        s, r = st.call("POST", "/api/clients/%d/email" % cid, {"to": ["maria@palm.sr"], "subject": "Vraag", "body": "Beste Maria"})
+        check("staff can email a client", s == 200 and r["status"] == "sent", str(r))
+
+        print("\nEmail: stop link and portal switch")
+        con = sqlite3.connect(dbp); tok = con.execute("SELECT unsub_token FROM clients WHERE id=?", (cid,)).fetchone()[0]; con.close()
+        s, r = Client().call("POST", "/api/unsubscribe", {"token": "x" * 30}); check("made-up stop link refused", s == 400)
+        s, r = Client().call("POST", "/api/unsubscribe", {"token": tok}); check("stop link works without logging in", s == 200 and r["language"] == "NL")
+        s, c = d.call("GET", "/api/clients/%d" % cid)
+        check("client page shows email turned off by the client", c["email_ok"] == 0 and "email link" in c["email_ok_note"])
+        s, r = d.call("POST", "/api/meetings", dict(meet, title="After stop")); check("no meeting email after the stop link", r["client_mail"]["status"] == "skipped")
+        s, r = mp.call("GET", "/api/portal"); check("portal shows the email switch", r["client"]["email_ok"] == 0)
+        s, r = mp.call("PUT", "/api/portal/prefs", {"email_ok": True})
+        s, c = d.call("GET", "/api/clients/%d" % cid); check("client switches emails back on in the portal", c["email_ok"] == 1 and "client portal" in c["email_ok_note"])
+    finally:
+        srv.terminate()
+        try:
+            srv.wait(5)
+        except Exception:
+            srv.kill()
+        mc.srv.shutdown()
+        shutil.rmtree(tmp, ignore_errors=True)
+        BASE = old_base
+
+
+# ---------------------------------------------------------------- update 4: to-do lists, industries, several people per task,
+# report filters, roles and permissions, social media workflow and images
+def update4_checks():
+    global BASE
+    port = PORT + 10
+    old_base, BASE = BASE, "http://127.0.0.1:%d" % port
+    tmp = tempfile.mkdtemp()
+    first = "First-password-2026"
+    env = dict(os.environ, HUB_DATA_DIR=tmp, HUB_PORT=str(port), HUB_HOST="127.0.0.1", HUB_NO_SAMPLE="1", HUB_INITIAL_PASSWORD=first, HUB_REQUIRE_2FA="0")
+    srv = subprocess.Popen([sys.executable, os.path.join(ROOT, "server.py")], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    dbp = os.path.join(tmp, "taskus-hub.db")
+    today = dt.datetime.now(ZoneInfo("America/Paramaribo")).date()
+    T = lambda n=0: (today + dt.timedelta(days=n)).isoformat()
+
+    def login(email, pw, new=None):
+        c = Client()
+        s, r = c.call("POST", "/api/login", {"email": email, "password": pw})
+        if new:
+            c.call("POST", "/api/password", {"old": pw, "new": new})
+        return c
+    try:
+        for _ in range(50):
+            try:
+                urllib.request.urlopen(BASE + "/healthz", timeout=1); break
+            except Exception:
+                time.sleep(.2)
+        d = login("shine@taskuscs.com", first, "Director-pass-2026-x")
+        s, me = d.call("GET", "/api/me")
+        dir_id = me["id"]
+        print("\nUpdate 4: roles and permissions")
+        check("a director has every permission", s == 200 and len(me["perms"]) == 11 and me["role_name"] == "Director")
+        s, r = d.call("GET", "/api/roles")
+        check("five roles to start with: Director/Admin, Manager, Account Manager, Staff, Read-only",
+              s == 200 and [x["key"] for x in r["roles"]][:1] == ["director"] and {x["key"] for x in r["roles"]} == {"director", "manager", "account_manager", "staff", "readonly"} and len(r["permissions"]) == 11)
+        s, r = d.call("POST", "/api/users", {"name": "Amy Staff", "email": "amy@taskuscs.com", "role": "staff"}); apw = r["temp_password"]; amy_id = r["id"]
+        s, r = d.call("POST", "/api/users", {"name": "Rob Reader", "email": "rob@taskuscs.com", "role": "staff", "role_key": "readonly"}); rpw = r["temp_password"]; rob_id = r["id"]
+        check("a director gives a new login a role", s == 200)
+        s, r = d.call("POST", "/api/users", {"name": "X", "email": "x@taskuscs.com", "role": "staff", "role_key": "boss"}); check("an unknown role is refused", s == 400)
+        amy = login("amy@taskuscs.com", apw, "Amy-staff-pass-2026")
+        rob = login("rob@taskuscs.com", rpw, "Rob-reader-pass-2026")
+        s, r = amy.call("GET", "/api/me"); check("new staff get the Staff role", r["role_key"] == "staff" and r["role_name"] == "Staff" and "items_delete" not in r["perms"] and "email_clients" in r["perms"])
+        s, r = amy.call("GET", "/api/roles"); check("only directors see and change roles", s == 403)
+        s, r = rob.call("POST", "/api/clients", {"name": "Nope N.V."}); check("read-only cannot add a client", s == 403 and "role" in r["error"])
+        s, r = rob.call("POST", "/api/items", {"title": "x", "due_date": T(1)}); check("read-only cannot add a deadline", s == 403)
+        s, r = rob.call("GET", "/api/reports"); check("read-only can see reports", s == 200)
+        s, r = rob.call("GET", "/api/clients"); check("read-only can see clients", s == 200)
+        s, r = d.call("POST", "/api/roles", {"name": "Intern", "perms": ["items_edit", "bogus"]}); check("unknown permission refused", s == 400)
+        s, r = d.call("POST", "/api/roles", {"name": "Intern", "perms": ["items_edit"]}); check("director adds a custom role", s == 200); intern = r["key"]
+        s, r = d.call("POST", "/api/roles", {"name": "intern", "perms": []}); check("two roles cannot share a name", s == 400)
+        s, r = d.call("PUT", "/api/users/%d" % rob_id, {"name": "Rob Reader", "role": "staff", "role_key": intern, "active": True}); check("director moves a login to the custom role", s == 200)
+        s, r = rob.call("POST", "/api/items", {"title": "Intern task", "due_date": T(5)}); check("the custom role's permission works at once", s == 200)
+        s, r = rob.call("DELETE", "/api/items/%d" % r["id"]); check("...and what it does not allow stays blocked", s == 403)
+        s, r = d.call("DELETE", "/api/roles/" + intern); check("a role still in use cannot be removed", s == 400)
+        d.call("PUT", "/api/users/%d" % rob_id, {"name": "Rob Reader", "role": "staff", "role_key": "readonly", "active": True})
+        s, r = d.call("DELETE", "/api/roles/" + intern); check("an unused custom role can be removed", s == 200)
+        s, r = d.call("DELETE", "/api/roles/staff"); check("standard roles cannot be removed", s == 400)
+        s, r = d.call("PUT", "/api/roles/readonly", {"perms": ["reports_view", "shared_todos"]}); check("director changes what a standard role allows", s == 200)
+        s, r = rob.call("GET", "/api/me"); check("the change applies to its logins", "shared_todos" in r["perms"])
+        d.call("PUT", "/api/roles/readonly", {"perms": ["reports_view"]})
+        s, r = d.call("PUT", "/api/users/%d" % dir_id, {"name": "Shine Zacharia", "role": "staff", "role_key": "staff", "active": True}); check("a director cannot take away their own director access", s == 400)
+        s, us = d.call("GET", "/api/users"); ben = [u for u in us if u["email"] == "ben@taskuscs.com"][0]
+        check("the four directors stay directors after the upgrade", sum(1 for u in us if u["role"] == "director") == 4)
+
+        print("\nUpdate 4: industries")
+        s, m = d.call("GET", "/api/meta")
+        check("the industry list starts with the standard industries", all(x in m["industries"] for x in ("Retail", "Banking / Finance", "Mining", "Oil and Gas", "Other")))
+        s, r = d.call("POST", "/api/clients", {"name": "Gold Mine N.V.", "industry": "mining", "owner_id": dir_id}); gold = r["id"]
+        s, c = d.call("GET", "/api/clients/%d" % gold); check("a client's industry uses the list's spelling", c["industry"] == "Mining")
+        s, r = d.call("POST", "/api/industries", {"name": "Telecom"}); check("staff can add a new industry", s == 200 and r["added"] and r["name"] == "Telecom")
+        s, r = d.call("POST", "/api/industries", {"name": "  telecom "}); check("adding it twice does not make a copy", s == 200 and not r["added"])
+        s, r = rob.call("POST", "/api/industries", {"name": "Fishing"}); check("read-only cannot add industries", s == 403)
+        s, r = d.call("POST", "/api/clients", {"name": "Fish Co", "industry": "Fishing", "owner_id": amy_id, "status": "prospect"}); fish = r["id"]
+        s, r = d.call("GET", "/api/industries"); check("an industry typed on a client joins the list", "Fishing" in r and "Telecom" in r)
+        s, r = d.call("POST", "/api/clients", {"name": "No AM Ltd"}); noam = r["id"]
+
+        print("\nUpdate 4: clients and work by account manager")
+        s, r = d.call("GET", "/api/clients?owner=%d" % amy_id); check("clients of one account manager", s == 200 and [c["name"] for c in r] == ["Fish Co"])
+        s, r = d.call("GET", "/api/clients?owner=none"); check("clients without an account manager", s == 200 and "No AM Ltd" in [c["name"] for c in r] and "Fish Co" not in [c["name"] for c in r])
+        s, r = d.call("GET", "/api/clients?industry=mining"); check("clients by industry", [c["name"] for c in r] == ["Gold Mine N.V."])
+        s, m = d.call("GET", "/api/meta"); check("the homepage gets every client with status and account manager", len(m["clients"]) == 3 and all("owner_id" in c and "status" in c for c in m["clients"]))
+
+        print("\nUpdate 4: several people on one deadline or task")
+        s, r = d.call("POST", "/api/items", {"title": "Audit fieldwork", "due_date": T(0), "client_id": gold, "assignee_ids": [dir_id, amy_id], "recurrence": "monthly", "service": "Internal Audit"})
+        check("a task can be given to two people", s == 200); it1 = r["id"]
+        s, it = d.call("GET", "/api/items/%d" % it1)
+        check("both people are listed, the first leads", it["assignee_ids"] == [dir_id, amy_id] and it["owner_id"] == dir_id and [a["name"] for a in it["assignees"]] == ["Shine Zacharia", "Amy Staff"])
+        s, n = amy.call("GET", "/api/notifications"); check("the second person is told", any("assigned you: Audit fieldwork" in x["message"] for x in n["items"]))
+        s, r = amy.call("GET", "/api/items?owner=%d" % amy_id); check("it shows under each person's own list", any(i["id"] == it1 for i in r))
+        s, r = amy.call("GET", "/api/dashboard?mine=1"); check("...and on their Today page", any(i["id"] == it1 for i in r["soon"]))
+        s, r = d.call("GET", "/api/dashboard"); w = {x["name"]: x["open_items"] for x in r["workload"]}
+        check("team workload counts it for both people", w.get("Amy Staff", 0) >= 1 and w.get("Shine Zacharia", 0) >= 1)
+        s, r = d.call("POST", "/api/items", {"title": "x", "due_date": T(1), "assignee_ids": [99999]}); check("an unknown person is refused", s == 400)
+        s, r = d.call("POST", "/api/items", {"title": "x", "due_date": T(1), "assignee_ids": [rob_id, rob_id, amy_id]}); s, x = d.call("GET", "/api/items/%d" % r["id"])
+        check("the same person ticked twice counts once", x["assignee_ids"] == [rob_id, amy_id])
+        s, r = d.call("POST", "/api/items", {"title": "Old style", "due_date": T(2), "owner_id": amy_id}); s, x = d.call("GET", "/api/items/%d" % r["id"])
+        check("the old single owner still works", x["assignee_ids"] == [amy_id]); old_style = x
+        s, r = d.call("PUT", "/api/items/%d" % it1, dict(it, assignee_ids=[amy_id, dir_id, rob_id])); s, x = d.call("GET", "/api/items/%d" % it1)
+        check("people can be added and the order changed", x["assignee_ids"] == [amy_id, dir_id, rob_id] and x["owner_id"] == amy_id)
+        e = dict(x); e.pop("assignee_ids"); e.pop("assignees"); e["notes"] = "changed"
+        s, r = d.call("PUT", "/api/items/%d" % it1, e); s, x = d.call("GET", "/api/items/%d" % it1)
+        check("a screen that only sends one owner does not drop the others", x["assignee_ids"] == [amy_id, dir_id, rob_id])
+        s, r = d.call("POST", "/api/alerts/run")
+        for who, cl in (("Amy", amy), ("Rob", rob), ("Shine", d)):
+            s, n = cl.call("GET", "/api/notifications")
+            check("due-today reminder reaches %s" % who, any("DUE TODAY" in m["message"] and "Audit fieldwork" in m["message"] for m in n["items"]))
+        s, r = d.call("POST", "/api/items/%d/complete" % it1); s, nx = d.call("GET", "/api/items/%d" % r["next_id"])
+        check("the next month's copy keeps the same people", nx["assignee_ids"] == [amy_id, dir_id, rob_id])
+        s, r = d.call("GET", "/api/items?am=%d&status=active" % dir_id)
+        check("deadlines of an account manager's clients", s == 200 and r and all(i["client_id"] == gold for i in r))
+        s, r = d.call("GET", "/api/items?am=none&status=active"); check("filter for clients without an account manager", s == 200 and all(i["client_id"] == noam for i in r))
+
+        print("\nUpdate 4: to-do lists")
+        s, r = amy.call("POST", "/api/todos", {"title": "Call the bank"}); check("add to my own list", s == 200); amy_t = r["id"]
+        s, r = amy.call("POST", "/api/todos", {"title": "Order printer paper", "shared": True, "due_date": T(1)}); check("add to the shared list", s == 200); sh_t = r["id"]
+        s, r = amy.call("POST", "/api/todos", {"title": "x", "due_date": "tomorrow"}); check("a wrong date is refused", s == 400)
+        s, r = rob.call("GET", "/api/todos")
+        check("my own list is private", all(t["id"] != amy_t for t in r["mine"]))
+        check("the shared list is seen by everyone", any(t["id"] == sh_t and t["by_name"] == "Amy Staff" for t in r["shared"]))
+        s, r = rob.call("PUT", "/api/todos/%d" % amy_t, {"done": True}); check("someone else cannot tick my own to-do", s == 404)
+        s, r = rob.call("POST", "/api/todos", {"title": "Mine only"}); check("read-only can keep their own list", s == 200)
+        s, r = rob.call("POST", "/api/todos", {"title": "x", "shared": True}); check("read-only cannot add to the shared list", s == 403)
+        s, r = d.call("PUT", "/api/todos/%d" % sh_t, {"done": True}); s, r = amy.call("GET", "/api/todos")
+        t = [x for x in r["shared"] if x["id"] == sh_t][0]; check("anyone ticks a shared to-do and it says who", t["done"] == 1 and t["done_by_name"] == "Shine Zacharia")
+        check("'Assigned to me' lists my open deadlines and tasks", any(i["title"] == "Audit fieldwork" for i in r["assigned"]) and any(i["id"] == old_style["id"] for i in r["assigned"]))
+        s, r = amy.call("POST", "/api/todos", {"title": "Team lunch", "shared": True}); lunch = r["id"]
+        s, r = d.call("POST", "/api/users", {"name": "Sam Second", "email": "sam2@taskuscs.com", "role": "staff"}); spw = r["temp_password"]
+        sam = login("sam2@taskuscs.com", spw, "Sam-second-pass-2026")
+        s, r = sam.call("DELETE", "/api/todos/%d" % lunch); check("only the person who added it (or a director) removes a shared to-do", s == 403)
+        s, r = d.call("DELETE", "/api/todos/%d" % lunch); check("a director can remove it", s == 200)
+        s, r = amy.call("PUT", "/api/todos/%d" % amy_t, {"done": True}); s, r = amy.call("PUT", "/api/todos/%d" % amy_t, {"done": False})
+        s, r = amy.call("GET", "/api/todos"); t = [x for x in r["mine"] if x["id"] == amy_t][0]; check("un-ticking clears who and when", t["done"] == 0 and t["done_at"] is None)
+
+        print("\nUpdate 4: report filters")
+        d.call("POST", "/api/items", {"title": "Late BTW", "due_date": T(-5), "client_id": fish, "service": "BTW Submission"})
+        s, r = d.call("GET", "/api/reports?industry=Mining"); check("report filtered by industry", s == 200 and [c["name"] for c in r["clients"]] == ["Gold Mine N.V."] and r["filtered"])
+        check("...and its deadlines are only that client's", r["items"] and all(i["client_id"] == gold for i in r["items"]))
+        s, r = d.call("GET", "/api/reports?am=%d" % amy_id); check("report filtered by account manager", [c["name"] for c in r["clients"]] == ["Fish Co"])
+        s, r = d.call("GET", "/api/reports?status=overdue"); check("report filtered by status (overdue)", r["items"] and all(i["state"] == "overdue" for i in r["items"]))
+        s, r = d.call("GET", "/api/reports?status=done"); check("report filtered by status (done)", r["items"] and all(i["status"] == "done" for i in r["items"]))
+        s, r = d.call("GET", "/api/reports?service=BTW%20Submission"); check("report filtered by service", all(i["service"] == "BTW Submission" for i in r["items"]) and [x["service"] for x in r["services"]] == ["BTW Submission"])
+        s, r = d.call("GET", "/api/reports?client=%d" % fish); check("report filtered by client", [c["id"] for c in r["clients"]] == [fish])
+        s, r = d.call("GET", "/api/reports?client_status=prospect"); check("report filtered by client status", [c["name"] for c in r["clients"]] == ["Fish Co"] and r["summary"]["prospects"] == 1)
+        s, r = d.call("GET", "/api/reports?from=%s&to=%s" % (T(-1), T(3))); check("report for a date range", s == 200 and r["items"] and all(T(-1) <= i["due_date"] <= T(3) for i in r["items"]) and r["to"] == T(3))
+        s, r = d.call("GET", "/api/reports?from=%s&to=%s" % (T(3), T(-1))); check("a range that ends before it starts is refused", s == 400)
+        s, r = d.call("GET", "/api/reports?from=31-12-2026"); check("a wrong date in the filter is refused", s == 400)
+        s, r = d.call("GET", "/api/reports?client=abc&am=xyz&status=weird"); check("junk filter values are ignored", s == 200 and not r["filtered"])
+        s, r = d.call("GET", "/api/reports"); p = {x["name"]: x for x in r["people"]}
+        check("team workload in the report counts every assigned person", p["Rob Reader"]["open"] >= 1 and p["Amy Staff"]["clients"] == 1)
+
+        print("\nUpdate 4: social media workflow, deadlines per stage and images")
+        s, r = amy.call("PUT", "/api/social/workflow", {}); check("only directors change the workflow", s == 403)
+        s, r = d.call("PUT", "/api/social/workflow", {"idea": {"user_id": None, "days": 3}, "draft": {"user_id": amy_id, "days": 2},
+                                                      "approved": {"user_id": dir_id, "days": 1}, "posted": {}})
+        check("director sets the responsible person and days per stage", s == 200 and r["draft"]["user_id"] == amy_id and r["approved"]["days"] == 1)
+        s, r = d.call("PUT", "/api/social/workflow", {"idea": {"days": 400}}); check("an impossible number of days is refused", s == 400)
+        s, r = d.call("POST", "/api/social", {"title": "Year-end tips", "status": "idea", "scheduled_date": T(20)}); pid = r["id"]
+        check("a new idea gets a deadline: today + 3 days", s == 200 and r["stage_due"] == T(3))
+        s, r = d.call("POST", "/api/social", {"title": "Tomorrow post", "status": "idea", "scheduled_date": T(1)})
+        check("a stage deadline is never later than the posting date", r["stage_due"] == T(1))
+        s, ps = d.call("GET", "/api/social"); p = [x for x in ps if x["id"] == pid][0]
+        s, r = d.call("PUT", "/api/social/%d" % pid, dict(p, status="draft"))
+        check("moving to Draft hands it to that stage's person, with a new deadline", s == 200 and r["owner_id"] == amy_id and r["stage_due"] == T(2) and "Amy" in r["note"])
+        s, n = amy.call("GET", "/api/notifications"); check("the new responsible person is told", any("Year-end tips" in x["message"] and "yours now" in x["message"] for x in n["items"]))
+        s, ps = d.call("GET", "/api/social"); p = [x for x in ps if x["id"] == pid][0]
+        s, r = amy.call("PUT", "/api/social/%d" % pid, dict(p, stage_due=T(6))); s, ps = d.call("GET", "/api/social"); p = [x for x in ps if x["id"] == pid][0]
+        check("a date picked by hand is kept", p["stage_due"] == T(6) and p["stage_due_manual"] == 1)
+        s, r = amy.call("PUT", "/api/social/%d" % pid, dict(p, status="approved")); check("Staff cannot approve a post", s == 403)
+        s, r = d.call("PUT", "/api/social/%d" % pid, dict(p, status="approved", owner_id=rob_id))
+        check("a person picked by hand in the same save wins", s == 200 and r["owner_id"] == rob_id and r["stage_due"] == T(1))
+        s, ps = d.call("GET", "/api/social"); p = [x for x in ps if x["id"] == pid][0]
+        s, r = d.call("PUT", "/api/social/%d" % pid, dict(p, stage_due=T(-2)))
+        s, r = d.call("POST", "/api/alerts/run"); s, n = rob.call("GET", "/api/notifications")
+        check("a late stage reminds the responsible person", any("stage is 2 days late" in x["message"] and "Year-end tips" in x["message"] for x in n["items"]))
+        s, ps = d.call("GET", "/api/social"); p = [x for x in ps if x["id"] == pid][0]
+        s, r = d.call("PUT", "/api/social/%d" % pid, dict(p, status="posted")); check("Posted has no deadline", s == 200 and r["stage_due"] is None)
+        s, r = d.call("PUT", "/api/social/%d" % pid, {"title": "Year-end tips", "status": "posted", "owner_id": rob_id}); s, ps = d.call("GET", "/api/social")
+        check("an older screen that sends no deadline still saves", s == 200)
+        s, r = d.call("POST", "/api/files?entity=post&id=%d&name=photo.png&shared=1" % pid, data=PNG); check("upload an image to a social post", s == 200, str(r)); img = r["id"]
+        s, r = d.call("POST", "/api/files?entity=post&id=%d&name=brief.pdf" % pid, data=b"%PDF-1.4 test"); check("only images go on a social post", s == 400)
+        s, r = d.call("POST", "/api/files?entity=post&id=999999&name=photo.png", data=PNG); check("no image for a post that does not exist", s == 404)
+        s, r = d.call("GET", "/api/files?entity=post&id=%d" % pid); check("the image is never shared with clients", len(r) == 1 and r[0]["shared"] == 0)
+        s, ps = d.call("GET", "/api/social"); check("the board gets the post's images", [x for x in ps if x["id"] == pid][0]["image_ids"] == [img])
+        s, body = d.call("GET", "/api/files/%d/view" % img, raw=True); check("the image can be viewed by the team", s == 200 and body == PNG)
+        s, r = rob.call("POST", "/api/files?entity=post&id=%d&name=photo.png" % pid, data=PNG); check("read-only cannot upload", s == 403)
+        s, r = d.call("DELETE", "/api/social/%d" % pid); s, r = d.call("GET", "/api/files/%d/view" % img, raw=True)
+        check("deleting a post removes its images", s == 404)
+        s, r = d.call("GET", "/api/export"); check("the export includes to-dos, roles, industries and assignees", all(k in r for k in ("todos", "roles", "industries", "item_assignees")))
+    finally:
+        srv.terminate()
+        try:
+            srv.wait(5)
+        except Exception:
+            srv.kill()
+        shutil.rmtree(tmp, ignore_errors=True)
+        BASE = old_base
 
 if __name__ == "__main__":
     main()

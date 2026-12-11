@@ -105,6 +105,9 @@ function qs(o) {
   const s = p.toString(); return s ? '?' + s : '';
 }
 async function loadMeta() { S.meta = await get('/api/meta'); S.today = S.meta.today; }
+// What this login may do (update 4). Directors can do everything; the server checks every change again.
+const can = p => !!S.user && (S.user.role === 'director' || (S.user.perms || []).includes(p));
+const firstName = n => (n || '').split(' ')[0];
 
 // ------------------------------------------------------------------ modal + forms
 function modal(title, body, opts) {
@@ -227,16 +230,17 @@ function itemForm(it, after) {
     { name: 'kind', label: 'Type', type: 'select', options: [{ value: 'deadline', label: 'Deadline' }, { value: 'task', label: 'Task' }], half: true },
     { name: 'due_date', label: 'Due date', type: 'date', required: true, half: true },
     { name: 'client_id', label: 'Client', type: 'select', options: clientOpts(), half: true },
-    { name: 'owner_id', label: 'Owner', type: 'select', options: userOpts('- Automatic (account manager) -'), half: true },
     { name: 'service', label: 'Service line', type: 'select', options: svcOpts(), half: true },
     { name: 'priority', label: 'Priority', type: 'select', options: [{ value: 'low', label: 'Low' }, { value: 'normal', label: 'Normal' }, { value: 'high', label: 'High' }], half: true },
     { name: 'recurrence', label: 'Repeat', type: 'select', options: REC, half: true },
+    { name: 'assignee_ids', label: 'Assigned to (tick one or more)', type: 'checks', options: S.meta.users.map(u => ({ value: u.id, label: u.name })),
+      hint: 'Everyone ticked gets the reminders and finds it under Mine. Tick nobody to give it to the client\'s account manager.' },
     ...(isNew ? [] : [{ name: 'status', label: 'Status', type: 'select', options: [{ value: 'open', label: 'Open' }, { value: 'in_progress', label: 'In progress' }, { value: 'done', label: 'Done' }], half: true }]),
     { name: 'notes', label: 'Notes', type: 'textarea', rows: 3 },
     { name: 'shared', type: 'checkbox', label: 'Show this to the client in their portal', hint: 'Only the title, service and date are shown - never your notes.' },
   ];
-  const values = Object.assign({ kind: 'deadline', priority: 'normal', recurrence: 'none', owner_id: S.user.id, due_date: S.today, status: 'open' }, it);
-  if (values.owner_id === null) values.owner_id = '';
+  const values = Object.assign({ kind: 'deadline', priority: 'normal', recurrence: 'none', due_date: S.today, status: 'open' }, it);
+  if (!values.assignee_ids) values.assignee_ids = it.owner_id ? [it.owner_id] : (isNew && !it.client_id ? [S.user.id] : []);
   if (values.client_id === null) values.client_id = '';
   const m = formModal({
     title: isNew ? 'New deadline or task' : 'Edit', fields, values, submitLabel: isNew ? 'Add' : 'Save',
@@ -250,7 +254,9 @@ function itemForm(it, after) {
     } : null,
     extra: isNew ? null : () => filesPanel('item', it.id, { shareable: !!it.client_id }),
     onSubmit: async v => {
-      const body = Object.assign({}, v, { owner_id: v.owner_id || null, client_id: v.client_id || null });
+      const ids = v.assignee_ids.map(Number);
+      if (!isNew && it.assignee_ids && it.assignee_ids.length) ids.sort((a, b) => (it.assignee_ids.indexOf(a) + 1 || 99) - (it.assignee_ids.indexOf(b) + 1 || 99));
+      const body = Object.assign({}, v, { assignee_ids: ids, owner_id: ids[0] || null, client_id: v.client_id || null });
       if (isNew) { await post('/api/items', body); toast('Added'); }
       else {
         const r = await put('/api/items/' + it.id, body);
@@ -291,7 +297,8 @@ function itemRow(it, o) {
         it.priority === 'high' ? el('span', { class: 'badge red' }, 'High') : null,
         it.recurrence !== 'none' ? el('span', { class: 'badge', title: 'Repeats ' + it.recurrence }, icon('repeat', 's'), it.recurrence) : null,
         it.shared ? el('span', { class: 'badge gold' }, 'Client can see') : null,
-        it.owner_name ? el('span', { class: 'row gap-s' }, el('span', { class: 'avatar sm' }, initials(it.owner_name)), it.owner_name.split(' ')[0]) : el('span', { class: 'badge amber' }, 'Unassigned'))),
+        (it.assignees && it.assignees.length) ? el('span', { class: 'row gap-s', title: it.assignees.map(a => a.name).join(', ') }, it.assignees.slice(0, 3).map(a => el('span', { class: 'avatar sm' }, initials(a.name))), it.assignees.length === 1 ? firstName(it.assignees[0].name) : it.assignees.map(a => firstName(a.name)).slice(0, 3).join(', ') + (it.assignees.length > 3 ? ' +' + (it.assignees.length - 3) : ''))
+          : it.owner_name ? el('span', { class: 'row gap-s' }, el('span', { class: 'avatar sm' }, initials(it.owner_name)), it.owner_name.split(' ')[0]) : el('span', { class: 'badge amber' }, 'Unassigned'))),
     el('div', { class: 'due ' + (done ? '' : r.cls) }, done ? 'Done' : r.text, !done && r.cls === '' && diffDays(it.due_date, S.today) > 7 ? null : el('div', { class: 'tiny muted', style: 'font-weight:400' }, fmtDate(it.due_date))));
 }
 
@@ -333,14 +340,14 @@ function shell(content, route) {
     !bottom && r === 'alerts' && unread ? el('span', { class: 'count' }, unread) : null);
   const side = el('aside', { class: 'side' },
     el('div', { class: 'brand' }, el('img', { class: 'logo-img', src: '/img/logo-white.png', alt: 'TaskUs Corporate Services N.V.' }), el('div', { class: 'tag' }, 'Workflow hub')),
-    el('nav', { class: 'nav' }, NAV.map(n => navLink(n[0], n[1], n[2]))),
+    el('nav', { class: 'nav' }, NAV.filter(n => n[0] !== 'reports' || can('reports_view')).map(n => navLink(n[0], n[1], n[2]))),
     el('div', { class: 'spacer' }),
     el('button', { class: 'tour-btn', onclick: () => openPalette() }, icon('search', 's'), 'Search or add  /'),
     el('button', { class: 'tour-btn', onclick: () => startTour() }, icon('spark', 's'), 'Take the tour'),
     el('nav', { class: 'nav' },
       u.role === 'director' ? el('a', { href: '#/team', class: route === 'team' ? 'on' : '' }, icon('team'), el('span', {}, 'Team & logins')) : null,
       el('a', { href: '#/settings', class: route === 'settings' ? 'on' : '' }, icon('gear'), el('span', {}, 'Settings'))),
-    el('div', { class: 'me' }, el('div', { class: 'avatar' }, initials(u.name)), el('div', { class: 'grow' }, el('div', { class: 'nm' }, u.name), el('div', { class: 'rl' }, u.role === 'director' ? 'Director' : 'Team')),
+    el('div', { class: 'me' }, el('div', { class: 'avatar' }, initials(u.name)), el('div', { class: 'grow' }, el('div', { class: 'nm' }, u.name), el('div', { class: 'rl' }, u.role === 'director' ? 'Director' : (u.role_name || 'Team'))),
       el('button', { class: 'iconbtn', style: 'color:#C9D2E0', title: 'Log out', 'aria-label': 'Log out', onclick: logout }, icon('out'))));
   const top = el('header', { class: 'topbar' }, el('img', { class: 'logo-img', src: '/img/logo-white.png', alt: 'TaskUs' }),
     el('div', { class: 'row gap-s' },
@@ -466,6 +473,17 @@ function renderReset(token) {
       renderLogin('Password changed. Log in with your new password.');
     }, el('button', { type: 'button', class: 'linkbtn', onclick: () => { history.replaceState(null, '', location.pathname); renderLogin(); } }, 'Back to login'));
 }
+function renderUnsubscribe(token) {
+  const box = el('div', {}, el('p', {}, 'Een moment... / One moment...'));
+  loginShell(el('div', { class: 'login' }, el('img', { class: 'logo-img mini', src: '/img/logo-color-tagline.png', alt: 'TaskUs Corporate Services N.V.' }),
+    el('h3', {}, 'E-mails stoppen / Stop emails'), box));
+  post('/api/unsubscribe', { token }).then(r => {
+    box.replaceChildren(el('p', {}, r.language === 'EN'
+      ? 'Done. You will no longer receive meeting emails and reminders from TaskUs Hub. Changed your mind? Tell your contact at TaskUs, or switch it back on in the client portal.'
+      : 'Gelukt. U ontvangt geen afspraak-e-mails en herinneringen meer van TaskUs Hub. Toch weer ontvangen? Laat het uw contactpersoon bij TaskUs weten, of zet het weer aan in het klantenportaal.'));
+    history.replaceState(null, '', location.pathname);
+  }).catch(e => box.replaceChildren(el('div', { class: 'err' }, e.message)));
+}
 function forcePasswordChange() {
   formModal({
     title: 'Choose your own password', locked: true, submitLabel: 'Save password',
@@ -483,6 +501,8 @@ const VIEWS = {};
 async function route() {
   const rm = location.hash.match(/^#\/reset\/([A-Za-z0-9_\-]{20,})$/);
   if (rm) { renderReset(rm[1]); return; }
+  const um = location.hash.match(/^#\/unsubscribe\/([A-Za-z0-9_\-]{20,})$/);
+  if (um) { renderUnsubscribe(um[1]); return; }
   if (!S.user) return;
   if (S.user.must_change) { $('#app').replaceChildren(el('div', { class: 'login-wrap' })); forcePasswordChange(); return; }
   if (S.user.needs_2fa) { $('#app').replaceChildren(el('div', { class: 'login-wrap' })); twoStepSetup({ forced: true }); return; }
@@ -569,18 +589,36 @@ function clientForm(c, after) {
   const isNew = !c.id;
   return formModal({
     title: isNew ? 'New client' : 'Edit client', wide: true, submitLabel: isNew ? 'Add client' : 'Save',
-    values: Object.assign({ type: 'SME', status: 'active', owner_id: S.user.id, services: [] }, c, { owner_id: c.owner_id || (isNew ? S.user.id : '') }),
+    values: Object.assign({ type: 'SME', status: 'active', owner_id: S.user.id, services: [], language: 'NL', email_ok: false }, c, { owner_id: c.owner_id || (isNew ? S.user.id : '') }),
     fields: [
       { name: 'name', label: 'Company name', required: true, max: 120 },
       { name: 'type', label: 'Type', type: 'select', options: S.meta.client_types, half: true },
       { name: 'status', label: 'Status', type: 'select', options: S.meta.client_status.map(s => ({ value: s, label: cap(s) })), half: true },
-      { name: 'industry', label: 'Industry', half: true }, { name: 'owner_id', label: 'Account manager', type: 'select', options: userOpts('- None -'), half: true },
+      { name: 'industry', label: 'Industry', type: 'select', half: true, options: [{ value: '', label: '- Choose an industry -' }, ...S.meta.industries.map(x => ({ value: x, label: x })), ...(can('clients_edit') ? [{ value: '__new', label: '+ Add a new industry...' }] : [])] },
+      { name: 'owner_id', label: 'Account manager', type: 'select', options: userOpts('- None -'), half: true },
       { name: 'email', label: 'Main email', type: 'email', half: true }, { name: 'phone', label: 'Main phone', type: 'tel', half: true },
       { name: 'address', label: 'Address' },
+      { name: 'language', label: 'Language for emails', type: 'select', options: [{ value: 'NL', label: 'Nederlands' }, { value: 'EN', label: 'English' }], half: true },
+      { name: 'email_ok', type: 'checkbox', label: 'Email allowed: the client agreed to receive meeting emails and reminders', half: true },
       { name: 'services', label: 'Services we provide', type: 'checks', options: S.meta.services },
       { name: 'notes', label: 'Notes (internal only)', type: 'textarea' },
     ],
+    extra: b => {
+      // "+ Add a new industry" opens a small box under the list; the new name is saved to the list for everyone.
+      const inp = el('input', { type: 'text', maxlength: 80, placeholder: 'New industry, for example Telecom' });
+      const box = el('div', { class: 'field hidden' }, el('label', { class: 'lb' }, 'New industry'), el('div', { class: 'row gap-s' }, inp,
+        el('button', { class: 'btn sm', type: 'button', onclick: async () => {
+          if (!inp.value.trim()) return toast('Type the industry first', true);
+          try { const r = await post('/api/industries', { name: inp.value }); await loadMeta();
+            const sel = b.industry.ctl; if (![...sel.options].some(o => o.value === r.name)) sel.insertBefore(el('option', { value: r.name }, r.name), sel.querySelector('option[value="__new"]'));
+            sel.value = r.name; box.classList.add('hidden'); inp.value = ''; toast(r.added ? 'Industry added to the list' : 'That industry was already in the list'); } catch (e) { toast(e.message, true); }
+        } }, 'Add to list')));
+      b.industry.ctl.addEventListener('change', () => { if (b.industry.ctl.value === '__new') { box.classList.remove('hidden'); inp.focus(); } else box.classList.add('hidden'); });
+      b.industry.wrap.after(box);
+      return el('span');
+    },
     onSubmit: async v => {
+      if (v.industry === '__new') throw new Error('Type the new industry and press "Add to list", or choose one from the list');
       const body = Object.assign({}, v, { owner_id: v.owner_id || null });
       if (isNew) { const r = await post('/api/clients', body); await loadMeta(); toast('Client added'); if (after) after(r.id); if ((v.services || []).length) setTimeout(() => standardDeadlinesModal(r.id, rerender), 500); }
       else { await put('/api/clients/' + c.id, body); await loadMeta(); toast('Saved'); if (after) after(c.id); }
@@ -590,29 +628,46 @@ function clientForm(c, after) {
 
 VIEWS.clients = async (p) => {
   if (p[0]) return clientDetail(parseInt(p[0], 10));
-  const f = { q: '', status: sessionStorageGet('cstatus') || '' };
+  const f = { q: '', status: sessionStorageGet('cstatus') || '', owner: sessionStorageGet('cowner') || '', industry: sessionStorageGet('cind') || '', group: sessionStorageGet('cgroup') === '1' };
   const listBox = el('div', {});
+  const countBox = el('div', { class: 'count-line' });
   let all = [];
   const draw = () => {
     const q = f.q.toLowerCase();
     const arr = all.filter(c => (!q || (c.name + ' ' + c.industry + ' ' + c.email).toLowerCase().includes(q)));
-    listBox.replaceChildren(arr.length ? el('div', { class: 'grid g3' }, arr.map(c => el('div', { class: 'card client-card', onclick: () => { location.hash = '#/clients/' + c.id; } },
+    const by = {}; arr.forEach(c => { by[c.status] = (by[c.status] || 0) + 1; });
+    countBox.replaceChildren(el('b', {}, arr.length + ' client' + (arr.length === 1 ? '' : 's')), ' ',
+      el('span', { class: 'muted' }, Object.entries(by).map(([k, n]) => n + ' ' + k).join(' - ')));
+    const cards = list => el('div', { class: 'grid g3' }, list.map(clientCard));
+    if (!arr.length) { listBox.replaceChildren(el('div', { class: 'card empty' }, 'No clients match. Add your first client with the button above.')); return; }
+    if (!f.group) { listBox.replaceChildren(cards(arr)); return; }
+    const groups = {}; arr.forEach(c => { const k = c.owner_name || '- No account manager -'; (groups[k] = groups[k] || []).push(c); });
+    listBox.replaceChildren(...Object.keys(groups).sort((a, b) => a.startsWith('-') ? 1 : b.startsWith('-') ? -1 : a.localeCompare(b)).map(k =>
+      el('div', { class: 'mb' }, el('h3', { class: 'mb-s' }, k, el('span', { class: 'badge', style: 'margin-left:8px' }, groups[k].length + ' client' + (groups[k].length === 1 ? '' : 's'))), cards(groups[k]))));
+  };
+  const clientCard = c => el('div', { class: 'card client-card', onclick: () => { location.hash = '#/clients/' + c.id; } },
       el('div', { class: 'row between' }, el('div', { class: 'nm' }, c.name), el('span', { class: 'badge ' + STATUS_BADGE[c.status] }, cap(c.status))),
       el('div', { class: 'small muted' }, [c.type, c.industry].filter(Boolean).join(' - ')),
       el('div', {}, c.services.map(s => el('span', { class: 'chip' }, s.replace(' (ITSOFTLAB360)', '')))),
       el('div', { class: 'row between small', style: 'margin-top:auto' },
         el('span', { class: c.overdue_items ? 'badge red' : 'muted' }, c.overdue_items ? `${c.overdue_items} overdue` : `${c.open_items} open`),
         c.next_due ? el('span', { class: 'muted' }, 'Next: ' + fmtDate(c.next_due)) : el('span', { class: 'muted' }, 'Nothing scheduled')),
-      c.owner_name ? el('div', { class: 'tiny muted' }, 'Account manager: ' + c.owner_name) : null))) : el('div', { class: 'card empty' }, 'No clients match. Add your first client with the button above.'));
-  };
-  const load = async () => { all = await get('/api/clients' + qs({ status: f.status })); draw(); };
+      c.owner_name ? el('div', { class: 'tiny muted' }, 'Account manager: ' + c.owner_name) : null);
+  const load = async () => { all = await get('/api/clients' + qs({ status: f.status, owner: f.owner, industry: f.industry })); draw(); };
   const search = el('input', { type: 'text', class: 'search', placeholder: 'Search clients...', oninput: e => { f.q = e.target.value; draw(); } });
   const st = el('select', { onchange: e => { f.status = e.target.value; sessionStorageSet('cstatus', f.status); load(); } },
     el('option', { value: '' }, 'All active'), S.meta.client_status.map(s => el('option', { value: s }, cap(s))));
   st.value = f.status;
+  const am = el('select', { 'aria-label': 'Account manager', onchange: e => { f.owner = e.target.value; sessionStorageSet('cowner', f.owner); load(); } },
+    el('option', { value: '' }, 'All account managers'), S.meta.users.map(u => el('option', { value: u.id }, u.name)), el('option', { value: 'none' }, 'No account manager'));
+  am.value = f.owner;
+  const ind = el('select', { 'aria-label': 'Industry', onchange: e => { f.industry = e.target.value; sessionStorageSet('cind', f.industry); load(); } },
+    el('option', { value: '' }, 'All industries'), S.meta.industries.map(x => el('option', { value: x }, x)));
+  ind.value = f.industry;
+  const grp = el('div', { class: 'tabs' }, [[false, 'All'], [true, 'By account manager']].map(([v, l]) => el('button', { class: f.group === v ? 'on' : '', onclick: () => { sessionStorageSet('cgroup', v ? '1' : '0'); rerender(); } }, l)));
   await load();
-  return el('div', {}, head('Clients', 'Everyone TaskUs works for - and what we do for them.', el('button', { class: 'btn gold', onclick: () => clientForm(null, id => { location.hash = '#/clients/' + id; }) }, icon('plus', 's'), 'Add client')),
-    el('div', { class: 'toolbar' }, search, st), listBox);
+  return el('div', {}, head('Clients', 'Everyone TaskUs works for - and what we do for them.', can('clients_edit') ? el('button', { class: 'btn gold', onclick: () => clientForm(null, id => { location.hash = '#/clients/' + id; }) }, icon('plus', 's'), 'Add client') : null),
+    el('div', { class: 'toolbar' }, search, st, am, ind, grp), countBox, listBox);
 };
 
 async function clientDetail(id) {
@@ -625,16 +680,20 @@ async function clientDetail(id) {
   const portal = S.user.role === 'director' ? el('div', { class: 'card' },
     el('div', { class: 'card-head' }, el('h3', {}, 'Client portal'), el('button', { class: 'btn sm', onclick: () => portalUserForm(id, after) }, icon('plus', 's'), 'Create login')),
     el('p', { class: 'small muted', style: 'margin-top:0' }, 'Lets this client log in and see only the deadlines and meetings you mark as shared.'),
-    c.portal_users.length ? c.portal_users.map(u => el('div', { class: 'row between small', style: 'padding:4px 0' }, el('span', {}, u.name + ' - ' + u.email), el('span', { class: 'badge ' + (u.active ? 'green' : '') }, u.active ? 'Active' : 'Off'))) : el('div', { class: 'small muted' }, 'No client logins yet.')) : null;
+    c.portal_users.length ? c.portal_users.map(u => el('div', { class: 'row between small', style: 'padding:4px 0;gap:8px' }, el('span', { class: 'grow' }, u.name + ' - ' + u.email),
+      u.active && u.must_change ? el('span', { class: 'badge amber', title: 'Has not chosen a password yet' }, 'Not logged in yet') : null,
+      u.active ? el('button', { class: 'btn sm', title: 'Email a link (valid 72 hours) to choose a password', onclick: () => confirmBox('Send welcome email?', `${u.name} gets an email with a link to choose their password (valid 72 hours). Any earlier link stops working.`, 'Send email', async () => { const r = await post(`/api/users/${u.id}/welcome`); toast(r.welcome === 'preview' ? 'Gmail is not connected yet - the email is only shown under Alerts' : 'Welcome email sent to ' + u.email); }) }, 'Welcome email') : null,
+      el('span', { class: 'badge ' + (u.active ? 'green' : '') }, u.active ? 'Active' : 'Off'))) : el('div', { class: 'small muted' }, 'No client logins yet.')) : null;
   const meets = c.meetings.length ? el('div', { class: 'list' }, c.meetings.slice(0, 8).map(m => meetingRow(m, after, true))) : el('div', { class: 'empty' }, 'No meetings yet.');
   return el('div', {},
     el('div', { class: 'row mb' }, el('a', { href: '#/clients', class: 'btn sm ghost' }, icon('left', 's'), 'All clients')),
-    head(c.name, [c.type, c.industry].filter(Boolean).join(' - '), el('span', { class: 'badge ' + STATUS_BADGE[c.status] }, cap(c.status)), el('button', { class: 'btn', onclick: () => clientForm(c, after) }, 'Edit')),
+    head(c.name, [c.type, c.industry].filter(Boolean).join(' - '), el('span', { class: 'badge ' + STATUS_BADGE[c.status] }, cap(c.status)), can('email_clients') ? el('button', { class: 'btn', onclick: () => emailClientForm(c) }, 'Email client') : null, can('clients_edit') ? el('button', { class: 'btn', onclick: () => clientForm(c, after) }, 'Edit') : null),
     el('div', { class: 'grid g12' },
       el('div', { class: 'grid', style: 'align-content:start' },
         el('div', { class: 'card' }, el('h3', {}, 'Profile'), el('dl', { class: 'kv', style: 'margin:0' },
           el('dt', {}, 'Account manager'), el('dd', {}, c.owner_name || '-'), el('dt', {}, 'Email'), el('dd', {}, c.email ? el('a', { href: 'mailto:' + c.email }, c.email) : '-'),
           el('dt', {}, 'Phone'), el('dd', {}, c.phone || '-'), el('dt', {}, 'Address'), el('dd', {}, c.address || '-'),
+          el('dt', {}, 'Emails to client'), el('dd', {}, el('span', { class: 'badge ' + (c.email_ok ? 'green' : '') }, c.email_ok ? 'Allowed' : 'Not allowed'), ' ', c.language === 'EN' ? 'English' : 'Nederlands', c.email_ok_note ? el('div', { class: 'tiny muted' }, c.email_ok_note) : null),
           el('dt', {}, 'Services'), el('dd', {}, c.services.length ? c.services.map(s => el('span', { class: 'chip' }, s)) : '-'),
           el('dt', {}, 'Notes'), el('dd', { style: 'white-space:pre-wrap' }, c.notes || '-'))),
         el('div', { class: 'card flush' }, el('div', { class: 'card-head', style: 'padding:16px 18px 0' }, el('h3', {}, 'Contacts'), el('button', { class: 'btn sm', onclick: () => contactForm(id, null, after) }, icon('plus', 's'), 'Add')), contacts),
@@ -649,6 +708,25 @@ async function clientDetail(id) {
         el('div', { class: 'card flush' }, el('div', { class: 'card-head', style: 'padding:16px 18px 0' }, el('h3', {}, 'Meetings'),
           el('button', { class: 'btn sm', onclick: () => meetingForm({ client_id: id }, after) }, icon('plus', 's'), 'Schedule')), meets))));
 }
+function emailClientForm(c) {
+  const addrs = [];
+  if (c.email) addrs.push({ value: c.email.toLowerCase(), label: 'Main email - ' + c.email });
+  c.contacts.filter(ct => ct.email).forEach(ct => { if (!addrs.some(a => a.value === ct.email.toLowerCase())) addrs.push({ value: ct.email.toLowerCase(), label: ct.name + (ct.role ? ' (' + ct.role + ')' : '') + ' - ' + ct.email }); });
+  if (!addrs.length) { toast('Add an email address to this client or one of its contacts first', true); return; }
+  const prim = c.contacts.find(ct => ct.is_primary && ct.email);
+  formModal({
+    title: 'Email ' + c.name, wide: true, submitLabel: 'Send email',
+    values: { to: [prim ? prim.email.toLowerCase() : addrs[0].value] },
+    fields: [{ name: 'to', label: 'To', type: 'checks', options: addrs }, { name: 'subject', label: 'Subject', required: true, max: 150 },
+      { name: 'body', label: 'Message', type: 'textarea', rows: 9, required: true, max: 6000, placeholder: c.language === 'EN' ? 'Dear ...,' : 'Beste ...,' }],
+    extra: () => el('p', { class: 'small muted' }, `Sent from the TaskUs Hub address with your name underneath. Replies go to the shared inbox set under Settings. ${c.email_ok ? '' : 'Note: this client has not allowed reminder emails, but a personal email like this one is fine.'}`),
+    onSubmit: async v => {
+      if (!v.to.length) throw new Error('Choose who receives the email');
+      const r = await post(`/api/clients/${c.id}/email`, { to: v.to, subject: v.subject, body: v.body });
+      toast(r.status === 'sent' ? 'Email sent' : r.status === 'queued' ? 'Sending limit reached - the email goes out automatically within the hour' : r.status === 'preview' ? 'Gmail is not connected yet - the email is only shown under Alerts' : 'Not sent: ' + r.detail, r.status === 'failed');
+    },
+  });
+}
 function contactForm(clientId, ct, after) {
   ct = ct || {};
   formModal({
@@ -662,21 +740,29 @@ function contactForm(clientId, ct, after) {
 function portalUserForm(clientId, after) {
   formModal({
     title: 'Create client login', submitLabel: 'Create login',
-    fields: [{ name: 'name', label: "Client person's name", required: true }, { name: 'email', label: 'Their email (this is their login)', type: 'email', required: true }],
+    values: { send_welcome: true },
+    fields: [{ name: 'name', label: "Client person's name", required: true }, { name: 'email', label: 'Their email (this is their login)', type: 'email', required: true },
+      { name: 'send_welcome', type: 'checkbox', label: 'Email them a welcome link to choose their own password (valid 72 hours)' }],
     extra: () => el('p', { class: 'small muted' }, 'They will only see deadlines and meetings you tick as "show to client", and can send requests to TaskUs.'),
-    onSubmit: async (v, m) => { const r = await post(`/api/clients/${clientId}/portal-user`, v); m.close(); secretBox('Client login created', 'Give these to your client. Send them separately from the website address.', r.email, r.temp_password); after(); return false; },
+    onSubmit: async (v, m) => {
+      const r = await post(`/api/clients/${clientId}/portal-user`, v); m.close();
+      const intro = r.welcome === 'sending' ? `A welcome email with a link to choose a password is on its way to ${r.email}. Only use the temporary password below if the email does not arrive.`
+        : r.welcome === 'preview' ? 'Gmail is not connected yet, so no welcome email went out. Give these to your client, separately from the website address.'
+        : 'Give these to your client. Send them separately from the website address.';
+      secretBox('Client login created', intro, r.email, r.temp_password); after(); return false;
+    },
   });
 }
 
 // ------------------------------------------------------------------ deadlines & tasks
 VIEWS.deadlines = async (p) => {
   if (p[0]) { const it = await get('/api/items/' + parseInt(p[0], 10)).catch(() => null); history.replaceState(null, '', '#/deadlines'); if (it) setTimeout(() => itemForm(it, rerender), 0); }
-  const F = JSON.parse(sessionStorageGet('dl_filters') || 'null') || { owner: '', client: '', status: 'active', kind: '', view: 'list' };
+  const F = Object.assign({ owner: '', client: '', status: 'active', kind: '', view: 'list', am: '' }, JSON.parse(sessionStorageGet('dl_filters') || 'null') || {});
   const cal = { year: parseD(S.today).getFullYear(), month: parseD(S.today).getMonth() };
   const box = el('div', {});
   const save = () => sessionStorageSet('dl_filters', JSON.stringify(F));
   const load = async () => {
-    const q = { owner: F.owner === 'me' ? S.user.id : F.owner, client: F.client, status: F.status === 'all' ? '' : F.status, kind: F.kind };
+    const q = { owner: F.owner === 'me' ? S.user.id : F.owner, client: F.client, status: F.status === 'all' ? '' : F.status, kind: F.kind, am: F.am };
     const items = await get('/api/items' + qs(q));
     box.replaceChildren(F.view === 'month' ? drawMonth(items) : drawList(items));
   };
@@ -697,12 +783,13 @@ VIEWS.deadlines = async (p) => {
   };
   const sel = (key, opts) => { const s = el('select', { onchange: e => { F[key] = e.target.value; save(); load(); } }, opts.map(o => el('option', { value: o[0] }, o[1]))); s.value = F[key]; return s; };
   const bar = el('div', { class: 'toolbar' },
-    sel('owner', [['', 'Everyone'], ['me', 'Mine'], ...S.meta.users.filter(u => u.id !== S.user.id).map(u => [u.id, u.name])]),
+    sel('owner', [['', 'Assigned to anyone'], ['me', 'Assigned to me'], ...S.meta.users.filter(u => u.id !== S.user.id).map(u => [u.id, 'Assigned to ' + u.name])]),
+    sel('am', [['', 'All account managers'], ...S.meta.users.map(u => [u.id, 'Clients of ' + u.name]), ['none', 'Clients without account manager']]),
     sel('client', [['', 'All clients'], ...S.meta.clients.map(c => [c.id, c.name])]),
     sel('status', [['active', 'Not done yet'], ['done', 'Done'], ['all', 'Everything']]), sel('kind', [['', 'Deadlines and tasks'], ['deadline', 'Deadlines only'], ['task', 'Tasks only']]),
     el('div', { class: 'tabs', style: 'margin-left:auto' }, [['list', 'List'], ['month', 'Month']].map(([v, l]) => el('button', { class: F.view === v ? 'on' : '', onclick: e => { F.view = v; save(); rerender(); } }, l))));
   await load();
-  return el('div', {}, head('Deadlines & tasks', 'Everything with a date - BTW, payroll, audits and follow-ups.', el('button', { class: 'btn gold', onclick: () => itemForm(null, load) }, icon('plus', 's'), 'Add')), bar, box);
+  return el('div', {}, head('Deadlines & tasks', 'Everything with a date - BTW, payroll, audits and follow-ups.', can('items_edit') ? el('button', { class: 'btn gold', onclick: () => itemForm(null, load) }, icon('plus', 's'), 'Add') : null), bar, box);
 };
 
 // ------------------------------------------------------------------ meetings
@@ -728,18 +815,27 @@ function meetingForm(m, after) {
       { name: 'owner_id', label: 'Organiser', type: 'select', options: userOpts('- None -'), half: true },
       ...(isNew ? [] : [{ name: 'status', label: 'Status', type: 'select', options: [{ value: 'scheduled', label: 'Scheduled' }, { value: 'held', label: 'Held' }, { value: 'cancelled', label: 'Cancelled' }], half: true }]),
       { name: 'attendee_ids', label: 'TaskUs attendees', type: 'checks', options: S.meta.users.map(u => ({ value: u.id, label: u.name })) },
-      { name: 'external_attendees', label: 'Others attending (client side)' },
+      { name: 'external_attendees', label: 'Others attending (client side)', placeholder: 'Names and email addresses, for example: Jan Palm jan@palm.sr' },
       { name: 'agenda', label: 'Agenda', type: 'textarea', rows: 3 }, { name: 'notes', label: 'Notes and decisions', type: 'textarea', rows: 5 },
       { name: 'shared', type: 'checkbox', label: 'Show this meeting to the client in their portal' },
+      { name: 'notify_client', type: 'checkbox', label: 'Email the client an invitation with a calendar file', hint: 'Goes to the main contact and any email addresses under "Others attending". Changes and cancellations are emailed too, and a reminder 24 hours before. Only works when the client page says "Email allowed".' },
     ],
     extra: isNew ? null : () => el('div', {}, followupPanel(m, after), filesPanel('meeting', m.id, { shareable: !!m.client_id })),
     onSubmit: async v => {
       const body = Object.assign({}, v, { owner_id: v.owner_id || null, client_id: v.client_id || null, attendee_ids: v.attendee_ids.map(Number), duration_min: parseInt(v.duration_min, 10) || 60 });
-      if (isNew) { await post('/api/meetings', body); toast('Meeting scheduled'); } else { await put('/api/meetings/' + m.id, body); toast('Saved'); }
+      const r = isNew ? await post('/api/meetings', body) : await put('/api/meetings/' + m.id, body);
+      toast(clientMailNote(r.client_mail) || (isNew ? 'Meeting scheduled' : 'Saved'), r.client_mail && r.client_mail.status === 'skipped');
       after();
     },
-    danger: isNew ? null : { label: 'Delete', run: async () => new Promise(res => confirmBox('Delete meeting?', 'This removes the meeting and its notes. Follow-up tasks stay.', 'Delete', async () => { await del('/api/meetings/' + m.id); after(); res(true); })) },
+    danger: isNew ? null : { label: 'Delete', run: async () => new Promise(res => confirmBox('Delete meeting?', 'This removes the meeting and its notes. Follow-up tasks stay. If the client was emailed an invitation, they get a cancellation.', 'Delete', async () => { const r = await del('/api/meetings/' + m.id); const n = clientMailNote(r.client_mail); if (n) toast(n); after(); res(true); })) },
   });
+}
+function clientMailNote(cm) {
+  if (!cm) return '';
+  const what = { invite: 'Invitation', update: 'Changed meeting', cancel: 'Cancellation', reminder: 'Reminder' }[cm.kind] || 'Email';
+  if (cm.status === 'sending') return `Saved. ${what} emailed to ${cm.to.join(', ')}`;
+  if (cm.status === 'preview') return `Saved. ${cm.reason}`;
+  return 'Saved, but no email went out: ' + cm.reason;
 }
 function followupPanel(m, after) {
   const list = el('div', {});
@@ -776,42 +872,101 @@ VIEWS.meetings = async (p) => {
 };
 
 // ------------------------------------------------------------------ social media
+const STAGES = [['idea', 'Ideas', 'Idea'], ['draft', 'Drafts', 'Draft written'], ['approved', 'Approved', 'Approved'], ['posted', 'Posted', 'Posted']];
+const IMG_ACCEPT = 'image/*,.png,.jpg,.jpeg,.gif,.webp,.heic';
 function postForm(p, after) {
   p = p || {}; const isNew = !p.id;
-  const values = Object.assign({ platform: 'Both', language: 'Both', status: 'idea', owner_id: S.user.id }, p); if (values.owner_id === null) values.owner_id = '';
+  const values = Object.assign({ platform: 'Both', language: 'Both', status: 'idea', owner_id: '' }, p); if (values.owner_id === null) values.owner_id = '';
+  if (!values.stage_due) values.stage_due = '';
+  const flow = S.meta.social_flow || {};
   const counter = (ta, max) => { const c = el('div', { class: 'tiny muted' }); const up = () => { c.textContent = `${ta.value.length} / ${max} characters`; c.style.color = ta.value.length > max ? 'var(--red)' : ''; }; ta.addEventListener('input', up); up(); return c; };
+  const stageOpts = STAGES.filter(([k]) => can('social_approve') || ['idea', 'draft'].includes(k) || k === p.status).map(([k, , l]) => ({ value: k, label: l }));
+  const picked = el('input', { type: 'file', multiple: true, accept: IMG_ACCEPT, 'aria-label': 'Images for this post' });
   return formModal({
     title: isNew ? 'New social post' : 'Social post', wide: true, submitLabel: isNew ? 'Add' : 'Save', values,
     fields: [
       { name: 'title', label: 'Post idea / title', required: true, max: 160 },
       { name: 'platform', label: 'Where', type: 'select', options: ['Facebook', 'Instagram', 'Both'], half: true }, { name: 'scheduled_date', label: 'Post on', type: 'date', half: true },
-      { name: 'status', label: 'Stage', type: 'select', options: [{ value: 'idea', label: 'Idea' }, { value: 'draft', label: 'Draft written' }, { value: 'approved', label: 'Approved' }, { value: 'posted', label: 'Posted' }], half: true },
-      { name: 'owner_id', label: 'Responsible', type: 'select', options: userOpts('- None -'), half: true },
-      { name: 'language', label: 'Languages', type: 'select', options: [{ value: 'Both', label: 'English and Dutch' }, { value: 'EN', label: 'English only' }, { value: 'NL', label: 'Dutch only' }] },
+      { name: 'status', label: 'Stage', type: 'select', options: stageOpts, half: true },
+      { name: 'owner_id', label: 'Responsible', type: 'select', options: userOpts('- Automatic (the person set for this stage) -'), half: true },
+      { name: 'stage_due', label: 'Deadline for this stage', type: 'date', half: true, hint: 'Filled in by itself when the post moves on (days per stage are set under Workflow). Pick a date to choose your own.' },
+      { name: 'language', label: 'Languages', type: 'select', options: [{ value: 'Both', label: 'English and Dutch' }, { value: 'EN', label: 'English only' }, { value: 'NL', label: 'Dutch only' }], half: true },
       { name: 'caption_en', label: 'Caption - English', type: 'textarea', rows: 4, max: 2200 }, { name: 'caption_nl', label: 'Caption - Nederlands', type: 'textarea', rows: 4, max: 2200 },
       { name: 'notes', label: 'Notes (image idea, hashtags...)', type: 'textarea', rows: 2 },
     ],
-    extra: b => { const w = el('div', {}); setTimeout(() => { b.caption_en.wrap.appendChild(counter(b.caption_en.ctl, 2200)); b.caption_nl.wrap.appendChild(counter(b.caption_nl.ctl, 2200)); }, 0); return w; },
-    onSubmit: async v => { const body = Object.assign({}, v, { owner_id: v.owner_id || null, scheduled_date: v.scheduled_date || '' }); if (isNew) await post('/api/social', body); else await put('/api/social/' + p.id, body); toast('Saved'); after(); },
-    danger: isNew ? null : { label: 'Delete', run: async () => new Promise(res => confirmBox('Delete post?', 'This removes the post idea and captions.', 'Delete', async () => { await del('/api/social/' + p.id); after(); res(true); })) },
+    extra: b => {
+      setTimeout(() => { b.caption_en.wrap.appendChild(counter(b.caption_en.ctl, 2200)); b.caption_nl.wrap.appendChild(counter(b.caption_nl.ctl, 2200)); }, 0);
+      const stageInfo = el('div', { class: 'tiny muted' });
+      const showInfo = () => { const f = flow[b.status.ctl.value] || {}; const u = S.meta.users.find(x => x.id === f.user_id);
+        stageInfo.textContent = b.status.ctl.value === 'posted' ? 'Posted is the last stage: no deadline.' : `This stage: ${u ? u.name + ' picks it up' : 'nobody set'}${f.days !== null && f.days !== undefined ? ', ' + f.days + ' day' + (f.days === 1 ? '' : 's') + ' to finish' : ''}.`; };
+      b.status.ctl.addEventListener('change', showInfo); showInfo(); b.status.wrap.appendChild(stageInfo);
+      if (isNew) return el('div', { class: 'card', style: 'background:var(--cream2);margin-top:6px' }, el('h3', { style: 'font-size:17px' }, 'Images'), picked,
+        el('div', { class: 'tiny muted mt-s' }, 'JPG, PNG, GIF, WebP or HEIC, up to 10 MB each, at most 10 per post. They upload when you press Add.'));
+      return filesPanel('post', p.id, { title: 'Images', accept: IMG_ACCEPT, dropTitle: 'Add images', dropHint: 'Tap to choose, take a photo, or drop images here. JPG, PNG, GIF, WebP, HEIC, up to 10 MB, at most 10 per post.' });
+    },
+    onSubmit: async v => {
+      const body = Object.assign({}, v, { owner_id: v.owner_id || null, scheduled_date: v.scheduled_date || '', stage_due: v.stage_due || '' });
+      let r;
+      if (isNew) {
+        r = await post('/api/social', body);
+        for (const f of [...(picked.files || [])]) { try { await uploadFile(`/api/files?entity=post&id=${r.id}`, f); } catch (e) { toast(e.message, true); } }
+      } else r = await put('/api/social/' + p.id, body);
+      toast(r && r.note ? 'Saved. ' + r.note : 'Saved'); after();
+    },
+    danger: isNew ? null : { label: 'Delete', run: async () => new Promise(res => confirmBox('Delete post?', 'This removes the post idea, captions and images.', 'Delete', async () => { await del('/api/social/' + p.id); after(); res(true); })) },
   });
+}
+function socialFlowForm() {
+  const flow = S.meta.social_flow || {};
+  const rowsEl = STAGES.map(([k, label]) => {
+    const who = el('select', { 'aria-label': 'Responsible for ' + label }, el('option', { value: '' }, '- Nobody (keep the current person) -'), S.meta.users.map(u => el('option', { value: u.id }, u.name)));
+    who.value = flow[k] && flow[k].user_id ? String(flow[k].user_id) : '';
+    const days = el('input', { type: 'number', min: 0, max: 90, style: 'width:90px', 'aria-label': 'Days for ' + label, value: flow[k] && flow[k].days !== null && flow[k].days !== undefined ? flow[k].days : '' });
+    return { k, who, days, node: el('tr', {}, el('td', {}, el('b', {}, label)), el('td', {}, who), el('td', {}, k === 'posted' ? el('span', { class: 'muted small' }, 'Last stage') : el('div', { class: 'row gap-s' }, days, el('span', { class: 'small muted' }, 'days')))) };
+  });
+  const err = el('div', { class: 'err hidden' });
+  const m = modal('Social media workflow', el('div', {},
+    el('p', { class: 'small', style: 'margin-top:0' }, 'When a post moves to a stage, it is handed to the person you pick here (they get an alert), and it gets a deadline: today plus the days for that stage, but never later than the day the post goes out. Anyone can still pick a different person or date on a post.'),
+    err, el('div', { class: 'scroll-x' }, el('table', { class: 't' }, el('thead', {}, el('tr', {}, ['Stage', 'Responsible person', 'Time for this stage'].map(h => el('th', {}, h)))), el('tbody', {}, rowsEl.map(r => r.node)))),
+    el('div', { class: 'row mt', style: 'justify-content:flex-end' }, el('button', { class: 'btn', onclick: () => m.close() }, 'Cancel'),
+      el('button', { class: 'btn primary', onclick: async () => {
+        const body = {}; rowsEl.forEach(r => { body[r.k] = { user_id: r.who.value || null, days: r.k === 'posted' ? null : (r.days.value === '' ? null : parseInt(r.days.value, 10)) }; });
+        try { await put('/api/social/workflow', body); await loadMeta(); m.close(); toast('Workflow saved'); rerender(); } catch (e) { err.textContent = e.message; err.classList.remove('hidden'); }
+      } }, 'Save'))), { wide: true, noFocus: true });
 }
 VIEWS.social = async () => {
   const view = sessionStorageGet('so_view') || 'board';
   const posts = await get('/api/social');
-  const stages = [['idea', 'Ideas'], ['draft', 'Drafts'], ['approved', 'Approved'], ['posted', 'Posted']];
+  const stages = STAGES.map(s => [s[0], s[1]]);
   const order = stages.map(s => s[0]);
-  const move = async (p, dir) => { try { await put('/api/social/' + p.id, Object.assign({}, p, { status: order[order.indexOf(p.status) + dir], owner_id: p.owner_id || null, scheduled_date: p.scheduled_date || '' })); rerender(); } catch (e) { toast(e.message, true); } };
+  const move = async (p, dir) => {
+    try {
+      const r = await put('/api/social/' + p.id, Object.assign({}, p, { status: order[order.indexOf(p.status) + dir], owner_id: p.owner_id || null, scheduled_date: p.scheduled_date || '', stage_due: p.stage_due || '' }));
+      if (r.note) toast(r.note); rerender();
+    } catch (e) { toast(e.message, true); }
+  };
+  const mayMove = (from, to) => can('social_edit') && (!['approved', 'posted'].includes(to) || can('social_approve'));
   let body;
   if (view === 'board') {
     body = el('div', { class: 'board' }, stages.map(([k, label]) => {
       const arr = posts.filter(p => p.status === k);
+      const f = (S.meta.social_flow || {})[k] || {}; const resp = S.meta.users.find(u => u.id === f.user_id);
       return el('div', { class: 'col' }, el('h4', {}, el('span', {}, label), el('span', {}, arr.length)),
-        arr.map(p => el('div', { class: 'post' }, el('div', { class: 't', onclick: () => postForm(p, rerender) }, p.title),
-          el('div', { class: 'meta small muted row wrap gap-s', style: 'margin-top:6px' }, el('span', { class: 'badge navy' }, p.platform), el('span', { class: 'badge' }, p.language === 'Both' ? 'EN + NL' : p.language),
-            p.scheduled_date ? el('span', { class: p.status !== 'posted' && diffDays(p.scheduled_date, S.today) < 0 ? 'badge red' : 'badge' }, fmtDate(p.scheduled_date)) : el('span', { class: 'badge amber' }, 'No date'),
-            p.owner_name ? el('span', {}, p.owner_name.split(' ')[0]) : null),
-          el('div', { class: 'mv' }, order.indexOf(k) > 0 ? el('button', { class: 'btn sm', onclick: () => move(p, -1) }, icon('left', 's')) : el('span'), order.indexOf(k) < 3 ? el('button', { class: 'btn sm', onclick: () => move(p, 1) }, 'Move on ', icon('right', 's')) : el('span')))),
+        resp || (k !== 'posted' && f.days !== null && f.days !== undefined) ? el('div', { class: 'tiny muted', style: 'margin:-4px 0 8px' }, [resp ? firstName(resp.name) : '', k !== 'posted' && f.days !== null && f.days !== undefined ? f.days + ' day' + (f.days === 1 ? '' : 's') : ''].filter(Boolean).join(' - ')) : null,
+        arr.map(p => {
+          const late = p.status !== 'posted' && p.stage_due && p.stage_due < S.today;
+          const i = order.indexOf(k);
+          return el('div', { class: 'post' },
+            p.image_ids && p.image_ids.length ? el('img', { class: 'post-img', src: '/api/files/' + p.image_ids[0] + '/view', alt: '', loading: 'lazy', onclick: () => postForm(p, rerender) }) : null,
+            el('div', { class: 't', onclick: () => postForm(p, rerender) }, p.title),
+            el('div', { class: 'meta small muted row wrap gap-s', style: 'margin-top:6px' }, el('span', { class: 'badge navy' }, p.platform), el('span', { class: 'badge' }, p.language === 'Both' ? 'EN + NL' : p.language),
+              p.scheduled_date ? el('span', { class: p.status !== 'posted' && diffDays(p.scheduled_date, S.today) < 0 ? 'badge red' : 'badge' }, fmtDate(p.scheduled_date)) : el('span', { class: 'badge amber' }, 'No date'),
+              p.image_ids && p.image_ids.length > 1 ? el('span', { class: 'badge' }, p.image_ids.length + ' images') : null,
+              p.owner_name ? el('span', {}, firstName(p.owner_name)) : null),
+            p.status !== 'posted' && p.stage_due ? el('div', { class: 'tiny ' + (late ? 'late' : 'muted'), style: 'margin-top:4px' }, (late ? 'Stage late: was due ' : 'Stage due ') + fmtDate(p.stage_due)) : null,
+            el('div', { class: 'mv' }, i > 0 && mayMove(k, order[i - 1]) ? el('button', { class: 'btn sm', 'aria-label': 'Move back', onclick: () => move(p, -1) }, icon('left', 's')) : el('span'),
+              i < 3 && mayMove(k, order[i + 1]) ? el('button', { class: 'btn sm', onclick: () => move(p, 1) }, 'Move on ', icon('right', 's')) : el('span')));
+        }),
         arr.length ? null : el('div', { class: 'tiny muted', style: 'padding:8px' }, 'Empty'));
     }));
   } else {
@@ -821,7 +976,9 @@ VIEWS.social = async () => {
     redraw(); body = wrap;
   }
   const tabs = el('div', { class: 'tabs' }, [['board', 'Board'], ['month', 'Calendar']].map(([v, l]) => el('button', { class: view === v ? 'on' : '', onclick: () => { sessionStorageSet('so_view', v); rerender(); } }, l)));
-  return el('div', {}, head('Social media', 'Plan Facebook and Instagram posts in English and Dutch, from idea to posted.', el('button', { class: 'btn gold', onclick: () => postForm(null, rerender) }, icon('plus', 's'), 'New post')), el('div', { class: 'toolbar' }, tabs), body);
+  return el('div', {}, head('Social media', 'Plan Facebook and Instagram posts in English and Dutch, from idea to posted.',
+    S.user.role === 'director' ? el('button', { class: 'btn', onclick: socialFlowForm }, icon('gear', 's'), 'Workflow') : null,
+    can('social_edit') ? el('button', { class: 'btn gold', onclick: () => postForm(null, rerender) }, icon('plus', 's'), 'New post') : null), el('div', { class: 'toolbar' }, tabs), body);
 };
 
 // ------------------------------------------------------------------ alerts
@@ -829,7 +986,7 @@ VIEWS.alerts = async () => {
   const tab = sessionStorageGet('al_tab') || 'notes';
   const wrap = el('div', {});
   const isDir = S.user.role === 'director';
-  const tabs = el('div', { class: 'tabs' }, [['notes', 'My alerts'], ['log', 'Emails & WhatsApp'], ...(isDir ? [['act', 'Activity record']] : [])].map(([v, l]) => el('button', { class: tab === v ? 'on' : '', onclick: () => { sessionStorageSet('al_tab', v); rerender(); } }, l)));
+  const tabs = el('div', { class: 'tabs' }, [['notes', 'My alerts'], ['log', 'Emails & WhatsApp'], ...(can('activity_view') ? [['act', 'Activity record']] : [])].map(([v, l]) => el('button', { class: tab === v ? 'on' : '', onclick: () => { sessionStorageSet('al_tab', v); rerender(); } }, l)));
   const actions = [];
   if (tab === 'notes') actions.push(el('button', { class: 'btn', onclick: async () => { await post('/api/notifications/read', { ids: 'all' }); rerender(); } }, 'Mark all as read'));
   if (isDir) actions.push(el('button', { class: 'btn', onclick: async () => { try { const r = await post('/api/alerts/run'); toast(r.created ? `${r.created} new alert${r.created === 1 ? '' : 's'} created` : 'All up to date - no new alerts'); rerender(); } catch (e) { toast(e.message, true); } } }, 'Check now'));
@@ -845,8 +1002,8 @@ VIEWS.alerts = async () => {
     wrap.appendChild(el('div', { class: 'note mb' }, 'Everything is shown in the app. Urgent items (due today, first day overdue, meeting within an hour, client requests) and the morning summary also go by email and WhatsApp. "Preview" means that channel is not connected yet, so nothing was sent - connect it under Settings.'));
     wrap.appendChild(log.length ? el('div', { class: 'card flush scroll-x' }, el('table', { class: 't' }, el('thead', {}, el('tr', {}, ['When', 'To', 'Channel', 'Status', 'Message'].map(h => el('th', {}, h)))),
       el('tbody', {}, log.map(l => el('tr', {}, el('td', { class: 'small' }, new Date(l.created.replace(' ', 'T') + 'Z').toLocaleString('en-GB', { timeZone: S.meta.timezone, day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })),
-        el('td', {}, l.user_name || ''), el('td', {}, cap(l.channel)), el('td', {}, el('span', { class: 'badge ' + ({ sent: 'green', preview: 'amber', failed: 'red' }[l.status] || '') , title: l.error }, l.status === 'preview' ? 'Preview' : cap(l.status))),
-        el('td', { class: 'small', style: 'white-space:pre-wrap;max-width:420px' }, (l.subject ? l.subject + '\n' : '') + l.body.slice(0, 260) + (l.error && l.status === 'failed' ? '\nError: ' + l.error : ''))))))) : el('div', { class: 'card empty' }, 'Nothing has been sent yet. Turn on email or WhatsApp under Settings > My alerts.'));
+        el('td', {}, l.client_id ? el('div', {}, el('div', {}, 'Client: ' + (l.client_name || '?')), el('div', { class: 'tiny muted' }, l.to_addr + (l.user_name ? ' - by ' + l.user_name : ''))) : (l.user_name || '')), el('td', {}, cap(l.channel)), el('td', {}, el('span', { class: 'badge ' + ({ sent: 'green', preview: 'amber', failed: 'red', queued: 'blue', skipped: '' }[l.status] || ''), title: l.error }, l.status === 'preview' ? 'Preview' : l.status === 'queued' ? 'Waiting' : l.status === 'skipped' ? 'Not sent' : cap(l.status))),
+        el('td', { class: 'small', style: 'white-space:pre-wrap;max-width:420px' }, (l.subject ? l.subject + '\n' : '') + l.body.slice(0, 260) + (l.error && l.status !== 'sent' && l.status !== 'preview' ? '\n' + (l.status === 'failed' ? 'Error: ' : '') + l.error : ''))))))) : el('div', { class: 'card empty' }, 'Nothing has been sent yet. Turn on email or WhatsApp under Settings > My alerts.'));
   } else {
     const a = await get('/api/activity');
     wrap.appendChild(a.length ? el('div', { class: 'card flush' }, a.map(x => el('div', { class: 'li' }, el('div', { class: 'grow' }, el('div', {}, x.text), el('div', { class: 'tiny muted' }, (x.user_name || 'System') + ' - ' + new Date(x.created.replace(' ', 'T') + 'Z').toLocaleString('en-GB', { timeZone: S.meta.timezone, day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })))))) : el('div', { class: 'card empty' }, 'No activity yet.'));
@@ -858,33 +1015,62 @@ VIEWS.alerts = async () => {
 VIEWS.team = async () => {
   if (S.user.role !== 'director') return el('div', { class: 'err' }, 'Only directors can manage logins.');
   const users = await get('/api/users');
+  const roleData = await get('/api/roles');
   const row = u => el('tr', {}, el('td', {}, el('div', { class: 't', style: 'font-weight:500;color:var(--ink)' }, u.name), el('div', { class: 'tiny muted' }, u.title || (u.client_name ? 'Client: ' + u.client_name : ''))),
-    el('td', { class: 'small' }, u.email), el('td', {}, el('span', { class: 'badge ' + (u.role === 'director' ? 'navy' : u.role === 'client' ? 'gold' : '') }, cap(u.role))),
+    el('td', { class: 'small' }, u.email), el('td', {}, el('span', { class: 'badge ' + (u.role === 'director' ? 'navy' : u.role === 'client' ? 'gold' : '') }, u.role === 'staff' ? (u.role_name || 'Staff') : cap(u.role))),
     el('td', {}, el('span', { class: 'badge ' + (u.active ? 'green' : '') }, u.active ? 'Active' : 'Switched off')),
     el('td', {}, el('span', { class: 'badge ' + (u.totp_enabled ? 'green' : (u.role === 'client' ? '' : 'amber')) }, u.totp_enabled ? 'On' : (u.role === 'client' ? 'Off' : 'Not set up'))),
-    el('td', {}, el('div', { class: 'row gap-s wrap' }, el('button', { class: 'btn sm', onclick: () => userForm(u) }, 'Edit'),
+    el('td', {}, el('div', { class: 'row gap-s wrap' }, el('button', { class: 'btn sm', onclick: () => userForm(u, roleData.roles) }, 'Edit'),
       u.totp_enabled ? el('button', { class: 'btn sm', onclick: () => confirmBox('Reset two-step verification?', `Use this when ${u.name} has lost their phone. Their authenticator code and backup codes stop working, they are logged out, and ${u.role === 'client' ? 'they can turn it on again in their portal' : 'they set it up again at their next login'}.`, 'Reset two-step', async () => { await post(`/api/users/${u.id}/reset-2fa`); toast('Two-step verification reset for ' + u.name); rerender(); }) }, 'Reset two-step') : null,
       el('button', { class: 'btn sm', onclick: () => confirmBox('Reset password?', `A new temporary password will be created for ${u.name}. Their old password stops working immediately.`, 'Reset password', async () => { const r = await post(`/api/users/${u.id}/reset-password`); secretBox('Password reset', 'Give these to ' + u.name + '.', r.email, r.temp_password); }) }, 'Reset password'))));
   const tbl = list => el('div', { class: 'card flush scroll-x' }, el('table', { class: 't' }, el('thead', {}, el('tr', {}, ['Name', 'Login email', 'Role', 'Status', 'Two-step', ''].map(h => el('th', {}, h)))), el('tbody', {}, list.map(row))));
-  return el('div', {}, head('Team & logins', 'Directors see and manage everything. Staff work on clients, deadlines and meetings. Clients only see their own portal.', el('button', { class: 'btn gold', onclick: () => userForm(null) }, icon('plus', 's'), 'Add team member')),
+  return el('div', {}, head('Team & logins', 'Directors see and manage everything. Other team members can do what their role allows. Clients only see their own portal.', el('button', { class: 'btn gold', onclick: () => userForm(null, roleData.roles) }, icon('plus', 's'), 'Add team member')),
     el('h3', { class: 'mb' }, 'TaskUs team'), tbl(users.filter(u => u.role !== 'client')),
+    el('h3', { class: 'mb mt' }, 'Roles and permissions'), rolesCard(roleData),
     el('h3', { class: 'mb mt' }, 'Client logins'), users.some(u => u.role === 'client') ? tbl(users.filter(u => u.role === 'client')) : el('div', { class: 'card empty' }, 'No client logins yet. Create one from a client\'s page.'),
     el('h3', { class: 'mb mt' }, 'Recent logins'), await loginLogCard());
 };
-function userForm(u) {
+function userForm(u, roles) {
   const isNew = !u;
+  const access = [{ value: 'director', label: 'Director / Admin - everything, plus logins, roles and settings' },
+    ...(roles || []).filter(r => r.key !== 'director').map(r => ({ value: 'role:' + r.key, label: r.name + ' - ' + (r.perms.length ? r.perms.length + ' of ' + PERM_COUNT() + ' permissions' : 'can only look') }))];
+  const vals = Object.assign({}, u || {});
+  vals.access = !u ? 'role:staff' : u.role === 'director' ? 'director' : 'role:' + (u.role_key || 'staff');
   formModal({
-    title: isNew ? 'Add team member' : 'Edit ' + u.name, values: u || { role: 'staff' }, submitLabel: isNew ? 'Create login' : 'Save',
+    title: isNew ? 'Add team member' : 'Edit ' + u.name, values: vals, submitLabel: isNew ? 'Create login' : 'Save',
     fields: [{ name: 'name', label: 'Full name', required: true }, { name: 'email', label: 'Email (their login)', type: 'email', required: isNew, half: true }, { name: 'title', label: 'Job title', half: true },
-      ...(!isNew && u.role === 'client' ? [] : [{ name: 'role', label: 'Access level', type: 'select', options: [{ value: 'staff', label: 'Staff - works on clients, deadlines, meetings' }, { value: 'director', label: 'Director - everything, plus logins and settings' }] }]),
+      ...(!isNew && u.role === 'client' ? [] : [{ name: 'access', label: 'Role', type: 'select', options: access, hint: 'What each role may do is set under Roles and permissions on this page.' }]),
       { name: 'phone', label: 'Phone', type: 'tel', half: true }, { name: 'whatsapp', label: 'WhatsApp number (with country code)', type: 'tel', half: true },
       ...(isNew ? [] : [{ name: 'active', type: 'checkbox', label: 'This login is active', hint: 'Switch off when someone leaves. Their history stays.' }])],
     onSubmit: async (v, m) => {
+      if (v.access) { v.role = v.access === 'director' ? 'director' : 'staff'; v.role_key = v.access.startsWith('role:') ? v.access.slice(5) : ''; delete v.access; }
       if (isNew) { const r = await post('/api/users', v); await loadMeta(); m.close(); secretBox('Login created', 'Give these to ' + v.name + '.', r.email, r.temp_password); }
       else { await put('/api/users/' + u.id, Object.assign({}, v, { active: v.active })); await loadMeta(); toast('Saved'); }
       rerender(); return false;
     },
   });
+}
+
+let PERM_TOTAL = 11; const PERM_COUNT = () => PERM_TOTAL;
+function rolesCard(data) {
+  PERM_TOTAL = data.permissions.length;
+  const head_ = el('tr', {}, el('th', {}, 'Permission'), data.roles.map(r => el('th', { class: 'center' }, r.name, el('div', { class: 'tiny muted', style: 'font-weight:400' }, r.users + ' login' + (r.users === 1 ? '' : 's')))));
+  const boxes = {};
+  const body = data.permissions.map(p => el('tr', {}, el('td', { class: 'small' }, p.label), data.roles.map(r => {
+    const cb = el('input', { type: 'checkbox', checked: r.perms.includes(p.key), disabled: !!r.locked, 'aria-label': r.name + ': ' + p.label });
+    (boxes[r.key] = boxes[r.key] || {})[p.key] = cb;
+    return el('td', { class: 'center' }, cb);
+  })));
+  const actions = el('tr', {}, el('td', {}), data.roles.map(r => el('td', { class: 'center' }, r.locked ? el('span', { class: 'tiny muted' }, 'Always all') : el('div', { class: 'row gap-s', style: 'justify-content:center' },
+    el('button', { class: 'btn sm', onclick: async () => { try { await put('/api/roles/' + r.key, { perms: Object.keys(boxes[r.key]).filter(k => boxes[r.key][k].checked) }); toast(r.name + ' saved'); rerender(); } catch (e) { toast(e.message, true); } } }, 'Save'),
+    r.builtin ? null : el('button', { class: 'iconbtn', title: 'Remove role', 'aria-label': 'Remove role ' + r.name, onclick: () => confirmBox('Remove role ' + r.name + '?', 'Only possible when nobody has this role any more.', 'Remove', async () => { await del('/api/roles/' + r.key); toast('Role removed'); rerender(); }) }, icon('trash', 's'))))));
+  const addRole = () => formModal({ title: 'New role', submitLabel: 'Add role', values: { perms: ['items_edit', 'meetings_edit', 'reports_view'] },
+    fields: [{ name: 'name', label: 'Role name', required: true, max: 40, placeholder: 'For example: Intern, Bookkeeper' }, { name: 'perms', label: 'This role may', type: 'checks', options: data.permissions.map(p => ({ value: p.key, label: p.label })) }],
+    onSubmit: async v => { await post('/api/roles', v); await loadMeta(); toast('Role added'); rerender(); } });
+  return el('div', { class: 'card flush mb' },
+    el('div', { class: 'card-head', style: 'padding:16px 18px 0' }, el('div', { class: 'small muted' }, 'Tick what each role may do, then press Save under that role. Everyone can always see clients, deadlines, meetings and social posts, and keep their own to-do list. Directors can always do everything, and only directors manage logins, roles and settings, so the office can never be locked out.'),
+      el('button', { class: 'btn sm gold', onclick: addRole }, icon('plus', 's'), 'Add role')),
+    el('div', { class: 'scroll-x' }, el('table', { class: 't roles' }, el('thead', {}, head_), el('tbody', {}, body, actions))));
 }
 
 // ------------------------------------------------------------------ settings
@@ -998,11 +1184,12 @@ async function companySettings() {
   const s = await get('/api/settings');
   const inp = (v, o) => el('input', Object.assign({ type: 'text', value: v == null ? '' : v }, o || {}));
   const days = inp(s.reminder_days.join(', ')); const hh = inp(s.digest_hour, { type: 'number' }); const mm = inp(s.digest_minute, { type: 'number' }); const tz = inp(s.timezone);
-  const gOn = el('input', { type: 'checkbox', checked: s.gmail.enabled }); const gAd = inp(s.gmail.address, { type: 'email', placeholder: 'alerts@taskuscs.com' }); const gPw = inp(s.gmail.app_password, { type: 'password', placeholder: '16-character app password', autocomplete: 'new-password' });
+  const gOn = el('input', { type: 'checkbox', checked: s.gmail.enabled }); const gAd = inp(s.gmail.address, { type: 'email', placeholder: 'shine@taskuscs.com', disabled: s.gmail.address_on_render }); const gPw = inp(s.gmail.password_on_render ? '' : s.gmail.app_password, { type: 'password', placeholder: s.gmail.password_on_render ? 'Set on Render (HUB_GMAIL_APP_PASSWORD)' : '16-character app password', autocomplete: 'new-password', disabled: s.gmail.password_on_render });
+  const gFrom = inp(s.gmail.from_address, { type: 'email', placeholder: 'hub@taskuscs.com' }); const gName = inp(s.gmail.from_name, { placeholder: 'TaskUs Corporate Services' }); const gReply = inp(s.gmail.reply_to, { type: 'email', placeholder: 'shared inbox for client replies' });
   const wOn = el('input', { type: 'checkbox', checked: s.whatsapp.enabled }); const wId = inp(s.whatsapp.phone_number_id); const wTk = inp(s.whatsapp.access_token, { type: 'password', autocomplete: 'new-password' }); const wTp = inp(s.whatsapp.template_name, { placeholder: 'optional' }); const wLg = inp(s.whatsapp.template_language, { placeholder: 'en' });
   const fld = (l, c, hint) => el('div', { class: 'field' }, el('label', { class: 'lb' }, l), c, hint ? el('div', { class: 'hint' }, hint) : null);
   const collect = () => ({ reminder_days: days.value.split(',').map(x => parseInt(x.trim(), 10)).filter(x => !isNaN(x)), digest_hour: parseInt(hh.value, 10), digest_minute: parseInt(mm.value, 10), timezone: tz.value.trim(),
-    gmail: { enabled: gOn.checked, address: gAd.value, app_password: gPw.value }, whatsapp: { enabled: wOn.checked, phone_number_id: wId.value, access_token: wTk.value, template_name: wTp.value, template_language: wLg.value } });
+    gmail: { enabled: gOn.checked, address: gAd.value, app_password: gPw.value, from_address: gFrom.value, from_name: gName.value, reply_to: gReply.value }, whatsapp: { enabled: wOn.checked, phone_number_id: wId.value, access_token: wTk.value, template_name: wTp.value, template_language: wLg.value } });
   const saveAll = async () => { await put('/api/settings', collect()); toast('Settings saved'); };
   const test = async ch => { try { await saveAll(); const r = await post('/api/settings/test', { channel: ch }); toast(r.status === 'sent' ? 'Test message sent - check your ' + (ch === 'email' ? 'inbox' : 'WhatsApp') : r.status === 'failed' ? 'Failed: ' + r.detail : 'Preview only: ' + r.detail, r.status === 'failed'); } catch (e) { toast(e.message, true); } };
   return el('div', { class: 'card mb' }, el('h3', {}, 'Company settings (directors)'),
@@ -1014,7 +1201,11 @@ async function companySettings() {
             el('button', { class: 'btn danger', onclick: () => confirmBox('Remove sample data?', 'Removes only the SAMPLE clients, their deadlines, meetings, sample posts and the sample client login. Your own entries stay.', 'Remove sample data', async () => { const r = await del('/api/sample-data'); await loadMeta(); toast(`Removed ${r.removed_clients} sample clients`); rerender(); }) }, 'Remove sample data')),
           el('p', { class: 'tiny muted' }, 'A safety copy of the database is saved every day in the "backups" folder.'))),
       el('div', {}, el('h3', { style: 'font-size:17px' }, 'Gmail (email alerts)'),
-        el('label', { class: 'switch mb' }, gOn, el('span', {}, 'Send email alerts through Gmail')), fld('Gmail address that sends the alerts', gAd), fld('Gmail app password', gPw, 'Create it in your Google account: Security > 2-Step Verification > App passwords. Not your normal password.'),
+        el('label', { class: 'switch mb' }, gOn, el('span', {}, 'Send emails through Gmail')),
+        fld('Gmail account that logs in', gAd, s.gmail.address_on_render ? 'Set on Render (HUB_GMAIL_ADDRESS).' : 'The mailbox that holds the app password, for example shine@taskuscs.com.'),
+        fld('Gmail app password', gPw, s.gmail.password_on_render ? 'Kept on Render, not on the app disk. Change it in Render > Environment.' : 'Better: put it in Render > Environment as HUB_GMAIL_APP_PASSWORD. Create it in your Google account: Security > 2-Step Verification > App passwords.'),
+        el('div', { class: 'frow' }, fld('Send as (alias)', gFrom, 'Must be set up in Gmail under "Send mail as".'), fld('Sender name', gName)),
+        fld('Client replies go to', gReply, `Shared inbox. Client emails are limited to ${s.client_caps.hour} an hour and ${s.client_caps.day} a day.`),
         el('button', { class: 'btn sm', onclick: () => test('email') }, 'Save and send me a test email'),
         el('h3', { style: 'font-size:17px;margin-top:22px' }, 'WhatsApp alerts'),
         el('label', { class: 'switch mb' }, wOn, el('span', {}, 'Send WhatsApp alerts (WhatsApp Business Cloud API)')), fld('Phone number ID', wId, 'From Meta for Developers > WhatsApp > API setup.'), fld('Access token', wTk),
@@ -1052,6 +1243,9 @@ async function renderPortal() {
     el('div', { class: 'card flush mb' }, el('div', { class: 'card-head', style: 'padding:16px 18px 0' }, el('h3', {}, 'Upcoming meetings')), el('div', { class: 'list' }, mt)),
     el('div', { class: 'card mb' }, el('h3', {}, 'Send a request'), err, el('div', { class: 'field' }, title), el('div', { class: 'field' }, det), send),
     portalFilesCard(d.files || []),
+    el('div', { class: 'card mb' }, el('h3', {}, d.client.language === 'EN' ? 'Emails from TaskUs' : 'E-mails van TaskUs'),
+      el('label', { class: 'switch' }, el('input', { type: 'checkbox', checked: !!d.client.email_ok, onchange: async e => { try { await put('/api/portal/prefs', { email_ok: e.target.checked }); toast(d.client.language === 'EN' ? 'Saved' : 'Opgeslagen'); } catch (x) { toast(x.message, true); e.target.checked = !e.target.checked; } } }),
+        el('span', {}, d.client.language === 'EN' ? 'Send meeting invitations and reminders to our email' : 'Stuur afspraak-uitnodigingen en herinneringen naar ons e-mailadres'))),
     el('div', { class: 'card flush mb' }, el('div', { class: 'card-head', style: 'padding:16px 18px 0' }, el('h3', {}, 'Your requests')), el('div', { class: 'list' }, reqs)),
     d.contact ? el('div', { class: 'card' }, el('h3', {}, 'Your TaskUs contact'), el('div', { class: 't', style: 'font-weight:600;color:var(--ink)' }, d.contact.name),
       el('div', { class: 'small' }, d.contact.email ? el('a', { href: 'mailto:' + d.contact.email }, d.contact.email) : null), d.contact.phone ? el('div', { class: 'small' }, d.contact.phone) : null) : null));
@@ -1137,7 +1331,7 @@ function filesPanel(entity, id, o) {
       o.shareable ? el('label', { class: 'switch tiny', title: 'Show this file to the client in their portal' }, el('input', { type: 'checkbox', checked: !!f.shared, onchange: async e => { try { await put('/api/files/' + f.id, { shared: e.target.checked }); toast(e.target.checked ? 'Client can see this file' : 'Hidden from client'); } catch (x) { toast(x.message, true); e.target.checked = !e.target.checked; } } }), el('span', {}, 'Client')) : null,
       el('button', { class: 'iconbtn', title: 'Delete file', 'aria-label': 'Delete ' + f.name, onclick: () => confirmBox('Delete this file?', f.name + ' is removed for good.', 'Delete', async () => { await del('/api/files/' + f.id); toast('File deleted'); draw(); }) }, icon('trash', 's'))))) : [el('div', { class: 'small muted', style: 'padding:6px 0' }, 'No files yet.')]));
   };
-  const input = el('input', { type: 'file', multiple: true, accept: FILE_ACCEPT, style: 'display:none' });
+  const input = el('input', { type: 'file', multiple: true, accept: o.accept || FILE_ACCEPT, style: 'display:none' });
   const send = async files => {
     for (const f of files) {
       try { await uploadFile(`/api/files?entity=${entity}&id=${id}&shared=${share.checked ? 1 : 0}`, f); toast('Uploaded ' + f.name); } catch (e) { toast(e.message, true); }
@@ -1146,7 +1340,7 @@ function filesPanel(entity, id, o) {
   };
   input.addEventListener('change', () => { send([...input.files]); input.value = ''; });
   const drop = el('div', { class: 'drop', tabindex: 0, role: 'button', onclick: () => input.click(), onkeydown: e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); input.click(); } } },
-    icon('upload'), el('div', {}, el('b', {}, 'Add files or photos'), el('div', { class: 'tiny muted' }, 'Tap to choose, take a photo, or drop files here. Images, PDF, Word, Excel, up to 10 MB.')));
+    icon('upload'), el('div', {}, el('b', {}, o.dropTitle || 'Add files or photos'), el('div', { class: 'tiny muted' }, o.dropHint || 'Tap to choose, take a photo, or drop files here. Images, PDF, Word, Excel, up to 10 MB.')));
   ['dragover', 'dragenter'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.add('over'); }));
   ['dragleave', 'drop'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove('over'); }));
   drop.addEventListener('drop', e => send([...(e.dataTransfer.files || [])]));
@@ -1205,7 +1399,7 @@ function openPalette(addMode) {
       res.items.forEach(i => out.push({ kind: i.kind === 'task' ? 'Task' : 'Deadline', title: i.title, sub: [i.client_name, fmtDate(i.due_date), i.status === 'done' ? 'done' : ''].filter(Boolean).join(' - '), go: '#/deadlines/' + i.id }));
       res.meetings.forEach(m => out.push({ kind: 'Meeting', title: m.title, sub: fmtDate(m.start) + ' ' + fmtTime(m.start), go: '#/meetings/' + m.id }));
       res.posts.forEach(x => out.push({ kind: 'Post', title: x.title, sub: fmtDate(x.scheduled_date), go: '#/social' }));
-      res.files.forEach(f => out.push({ kind: 'File', title: f.name, go: f.entity === 'client' ? clientHash(f.entity_id) : f.entity === 'item' ? '#/deadlines/' + f.entity_id : '#/meetings/' + f.entity_id }));
+      res.files.forEach(f => out.push({ kind: 'File', title: f.name, go: f.entity === 'client' ? clientHash(f.entity_id) : f.entity === 'item' ? '#/deadlines/' + f.entity_id : f.entity === 'post' ? '#/social' : '#/meetings/' + f.entity_id }));
     }
     const addRow = pv ? { add: true, kind: 'Add', title: pv.summary } : null;
     const addFirst = addRow && looksLikeAdd(q, pv);
@@ -1270,6 +1464,58 @@ function laterButton(it, after) {
   } }, 'Later');
   return btn;
 }
+// ------------------------------------------------------------------ homepage: to-do lists and clients at a glance (update 4)
+async function todoCard() {
+  let tab = sessionStorageGet('todo_tab') || 'mine';
+  const card = el('div', { class: 'card flush rise todo' });
+  let data = null;
+  const load = async () => { try { data = await get('/api/todos'); } catch (e) { card.replaceChildren(el('div', { class: 'err' }, e.message)); return; } draw(); };
+  const todoRow = t => {
+    const cb = el('button', { class: 'check' + (t.done ? ' on' : ''), 'aria-label': t.done ? 'Not done yet' : 'Done', title: t.done ? 'Not done yet' : 'Done',
+      onclick: async () => { try { await put('/api/todos/' + t.id, { done: !t.done }); load(); } catch (e) { toast(e.message, true); } } }, t.done ? icon('tick', 's') : null);
+    const late = !t.done && t.due_date && t.due_date < S.today;
+    return el('div', { class: 'li' + (t.done ? ' done' : '') }, cb,
+      el('div', { class: 'grow' }, el('div', { class: 't' }, t.title),
+        el('div', { class: 'meta' }, t.due_date ? el('span', { class: 'badge ' + (late ? 'red' : t.due_date === S.today ? 'amber' : '') }, rel(t.due_date).text) : null,
+          t.shared ? el('span', {}, 'Added by ' + firstName(t.by_name)) : null, t.done && t.shared && t.done_by_name ? el('span', {}, 'Done by ' + firstName(t.done_by_name)) : null)),
+      (!t.shared || t.user_id === S.user.id || S.user.role === 'director') ? el('button', { class: 'iconbtn', title: 'Remove', 'aria-label': 'Remove ' + t.title,
+        onclick: async () => { try { await del('/api/todos/' + t.id); load(); } catch (e) { toast(e.message, true); } } }, icon('trash', 's')) : null);
+  };
+  const draw = () => {
+    const open = a => a.filter(t => !t.done).length;
+    const tabs = el('div', { class: 'tabs' }, [['mine', 'My list', open(data.mine)], ['shared', 'Shared', open(data.shared)], ['assigned', 'Assigned to me', data.assigned.length]]
+      .map(([k, l, n]) => el('button', { class: tab === k ? 'on' : '', onclick: () => { tab = k; sessionStorageSet('todo_tab', k); draw(); } }, l + (n ? ' (' + n + ')' : ''))));
+    let body, adder = null;
+    if (tab === 'assigned') {
+      body = data.assigned.length ? el('div', { class: 'list' }, data.assigned.map(i => itemRow(i, { after: load }))) : el('div', { class: 'empty' }, 'No open deadlines or tasks are assigned to you.');
+    } else {
+      const arr = tab === 'mine' ? data.mine : data.shared;
+      body = arr.length ? el('div', { class: 'list' }, arr.map(todoRow)) : el('div', { class: 'empty' }, tab === 'mine' ? 'Your own list is empty. Only you can see it.' : 'The shared list is empty. Everyone in the team sees it.');
+      if (tab === 'mine' || data.can_shared) {
+        const inp = el('input', { type: 'text', maxlength: 200, placeholder: tab === 'mine' ? 'Add to my list...' : 'Add to the team list...', 'aria-label': 'New to-do' });
+        const d = el('input', { type: 'date', 'aria-label': 'Date (optional)', title: 'Date (optional)' });
+        const addIt = async () => { if (!inp.value.trim()) return; try { await post('/api/todos', { title: inp.value, due_date: d.value, shared: tab === 'shared' }); inp.value = ''; d.value = ''; await load(); } catch (e) { toast(e.message, true); } };
+        inp.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); addIt(); } });
+        adder = el('div', { class: 'todo-add' }, inp, d, el('button', { class: 'btn sm primary', onclick: addIt }, 'Add'));
+      }
+    }
+    card.replaceChildren(...[el('div', { class: 'card-head', style: 'padding:16px 18px 0' }, el('h3', {}, 'To-do'), tabs), adder, body,
+      tab !== 'assigned' ? el('div', { class: 'tiny muted', style: 'padding:6px 18px 12px' }, tab === 'mine' ? 'Private: only you see your list. Ticked items stay visible for 7 days.' : 'Everyone in the team can add and tick. Ticked items stay visible for 7 days.') : null].filter(Boolean));
+  };
+  await load();
+  return card;
+}
+function clientsGlance() {
+  const list = S.meta.clients || [];
+  const by = st => list.filter(c => c.status === st).length;
+  const shown = list.slice(0, 40);
+  return el('div', { class: 'card rise clients-glance' },
+    el('div', { class: 'card-head' }, el('h3', {}, 'Clients'), el('a', { class: 'btn sm ghost', href: '#/clients' }, 'All clients')),
+    el('div', { class: 'big-n' }, String(list.length), el('span', {}, list.length === 1 ? 'client' : 'clients')),
+    el('div', { class: 'small muted mb-s' }, [[by('active'), 'active'], [by('prospect'), 'prospects'], [by('on hold'), 'on hold']].filter(x => x[0]).map(x => x[0] + ' ' + x[1]).join(' - ') || 'No clients yet'),
+    el('div', {}, shown.map(c => el('a', { class: 'chip', href: '#/clients/' + c.id }, c.name.replace(/^SAMPLE - /, '')))),
+    list.length > shown.length ? el('div', { class: 'tiny muted mt-s' }, '+ ' + (list.length - shown.length) + ' more on the Clients page') : null);
+}
 VIEWS.today = async () => {
   const mine = sessionStorageGet('mine') !== '0';
   const d = await get('/api/dashboard' + (mine ? '?mine=1' : ''));
@@ -1287,6 +1533,7 @@ VIEWS.today = async () => {
   wrap.appendChild(el('div', { class: 'hero rise' }, el('div', { class: 'top' }, el('div', {},
     el('div', { class: 'pill' }, el('i'), todoCount ? `${todoCount} thing${todoCount === 1 ? '' : 's'} for today` : 'All clear for today'), el('h1', {}, hello), el('div', { class: 'sub' }, fmtLong(S.today))), toggle),
     el('button', { class: 'bigadd', onclick: () => openPalette(true) }, icon('plus'), el('span', {}, 'Add anything: "BTW Palm Trading every month on the 15th"'), el('kbd', {}, '/'))));
+  wrap.appendChild(el('div', { class: 'grid g21 mb' }, await todoCard(), clientsGlance()));
   const sect = (title, nodes, cls) => nodes.length ? el('div', { class: 'card flush rise' }, el('div', { class: 'card-head', style: 'padding:16px 18px 0' }, el('h3', { class: cls || '' }, title, el('span', { class: 'badge', style: 'margin-left:8px' }, nodes.length))), el('div', { class: 'list' }, nodes)) : null;
   const rowFor = i => { const r = itemRow(i, { after: rerender }); r.appendChild(laterButton(i, rerender)); return r; };
   const meetRow = m => el('div', { class: 'li click', onclick: () => meetingForm(m, rerender) }, el('div', { style: 'min-width:54px;text-align:center' }, el('div', { class: 't' }, fmtTime(m.start)), el('div', { class: 'tiny muted' }, m.duration_min + ' min')),
@@ -1307,12 +1554,28 @@ VIEWS.today = async () => {
 VIEWS.reports = async () => {
   if (S.user.role === 'client') return el('div', { class: 'err' }, 'Not available');
   const months = parseInt(sessionStorageGet('rep_months') || '6', 10);
-  const r = await get('/api/reports?months=' + months);
+  const RF = Object.assign({ client: '', am: '', industry: '', service: '', client_status: '', status: 'all', from: '', to: '' }, JSON.parse(sessionStorageGet('rep_f') || 'null') || {});
+  const r = await get('/api/reports' + qs(Object.assign({ months }, RF)));
   const mName = m => new Date(m + '-01T00:00:00').toLocaleDateString('en-GB', { month: 'short', year: '2-digit' });
-  const sel = el('select', { 'aria-label': 'Period', onchange: e => { sessionStorageSet('rep_months', e.target.value); rerender(); } }, [3, 6, 12].map(n => el('option', { value: n }, 'Last ' + n + ' months')));
+  const setF = (k, v) => { RF[k] = v; sessionStorageSet('rep_f', JSON.stringify(RF)); rerender(); };
+  const sel = el('select', { 'aria-label': 'Period', disabled: !!(RF.from || RF.to), title: RF.from || RF.to ? 'A date range below is in use' : '', onchange: e => { sessionStorageSet('rep_months', e.target.value); rerender(); } }, [3, 6, 12, 24].map(n => el('option', { value: n }, 'Last ' + n + ' months')));
   sel.value = String(months);
+  const fsel = (k, label, opts) => { const x = el('select', { 'aria-label': label, onchange: e => setF(k, e.target.value) }, opts.map(o => el('option', { value: o[0] }, o[1]))); x.value = RF[k]; return x; };
+  const fdate = (k, label) => el('label', { class: 'row gap-s small' }, label, el('input', { type: 'date', value: RF[k], 'aria-label': label, onchange: e => setF(k, e.target.value) }));
+  const filterBar = el('div', { class: 'toolbar no-print rep-filters' },
+    fsel('client', 'Client', [['', 'All clients'], ...S.meta.clients.map(c => [String(c.id), c.name])]),
+    fsel('am', 'Account manager', [['', 'All account managers'], ...S.meta.users.map(u => [String(u.id), u.name]), ['none', 'No account manager']]),
+    fsel('industry', 'Industry', [['', 'All industries'], ...S.meta.industries.map(x => [x, x])]),
+    fsel('service', 'Service', [['', 'All services'], ...S.meta.services.map(x => [x, x])]),
+    fsel('client_status', 'Client status', [['', 'Clients: active, prospect, on hold'], ...S.meta.client_status.map(x => [x, 'Clients: ' + x])]),
+    fsel('status', 'Status', [['all', 'Any status'], ['open', 'Not done yet'], ['overdue', 'Overdue'], ['done', 'Done']]),
+    fdate('from', 'From'), fdate('to', 'To'),
+    r.filtered ? el('button', { class: 'btn sm ghost', onclick: () => { sessionStorageSet('rep_f', 'null'); rerender(); } }, 'Clear filters') : null);
   const wrap = el('div', { class: 'report' });
-  wrap.appendChild(head('Reports', 'Made ' + r.generated + ' - period starts ' + fmtLong(r.from), el('div', { class: 'row no-print' }, sel, el('button', { class: 'btn', onclick: () => window.print() }, icon('print', 's'), 'Print or save as PDF'))));
+  const chosen = [RF.client && (S.meta.clients.find(c => String(c.id) === RF.client) || {}).name, RF.am && (RF.am === 'none' ? 'no account manager' : 'account manager ' + ((S.meta.users.find(u => String(u.id) === RF.am) || {}).name || '')),
+    RF.industry, RF.service, RF.client_status && 'clients ' + RF.client_status, RF.status !== 'all' && ({ open: 'not done yet', overdue: 'overdue', done: 'done' }[RF.status])].filter(Boolean);
+  wrap.appendChild(head('Reports', 'Made ' + r.generated + ' - period ' + fmtLong(r.from) + (r.to ? ' to ' + fmtLong(r.to) : ' onwards') + (chosen.length ? ' - filtered: ' + chosen.join(', ') : ''), el('div', { class: 'row no-print' }, sel, el('button', { class: 'btn', onclick: () => window.print() }, icon('print', 's'), 'Print or save as PDF'))));
+  wrap.appendChild(filterBar);
   const tile = (n, l, cls) => el('div', { class: 'stat ' + (cls || '') }, el('div', { class: 'n' }, n), el('div', { class: 'l' }, l));
   const sm = r.summary;
   wrap.appendChild(el('div', { class: 'grid g4 mb' }, tile(sm.open, 'Open items'), tile(sm.overdue, 'Overdue now', sm.overdue ? 'bad' : 'good'), tile(sm.on_time_pct === null ? '-' : sm.on_time_pct + '%', 'Finished on time', 'good'), tile(sm.done, 'Finished in period')));
@@ -1327,9 +1590,11 @@ VIEWS.reports = async () => {
   wrap.appendChild(el('div', { class: 'card mb' }, el('h3', {}, 'Deadlines and tasks by due month'), el('div', { class: 'bars' }, r.by_month.map(m => el('div', { class: 'barcol', title: `${mName(m.month)}: ${m.on_time} on time, ${m.late} late, ${m.open_overdue} still overdue` },
     el('div', { class: 'stack' }, el('i', { class: 'ot', style: `height:${m.on_time / max * 100}%` }), el('i', { class: 'lt', style: `height:${m.late / max * 100}%` }), el('i', { class: 'od', style: `height:${m.open_overdue / max * 100}%` })), el('div', { class: 'tiny muted' }, mName(m.month))))),
     el('div', { class: 'legend2' }, el('span', {}, el('i', { class: 'ot' }), 'On time'), el('span', {}, el('i', { class: 'lt' }), 'Late'), el('span', {}, el('i', { class: 'od' }), 'Still overdue'))));
-  wrap.appendChild(table('Team workload', ['Person', 'Open', 'Overdue', 'Due next 7 days', 'Finished', 'On time %', 'Meetings'], r.people, 'team-workload.csv', p => [p.name, p.open, p.overdue, p.next7, p.done, p.on_time_pct === null ? '-' : p.on_time_pct + '%', p.meetings]));
-  wrap.appendChild(table('Clients', ['Client', 'Status', 'Services', 'Open', 'Overdue', 'Next deadline', 'Finished', 'On time %', 'Meetings', 'Files'], r.clients, 'clients-report.csv',
-    c => [c.name.replace(/^SAMPLE - /, ''), cap(c.status), c.services.join('; '), c.open, c.overdue, c.next_due ? fmtDate(c.next_due) + ' ' + c.next_title : '-', c.done, c.on_time_pct === null ? '-' : c.on_time_pct + '%', c.meetings, c.files], c => { location.hash = '#/clients/' + c.id; }));
+  wrap.appendChild(table('Team workload', ['Person', 'Clients (account manager)', 'Open', 'Overdue', 'Due next 7 days', 'Finished', 'On time %', 'Meetings'], r.people, 'team-workload.csv', p => [p.name, p.clients, p.open, p.overdue, p.next7, p.done, p.on_time_pct === null ? '-' : p.on_time_pct + '%', p.meetings]));
+  wrap.appendChild(table('Clients (' + r.clients.length + ')', ['Client', 'Status', 'Industry', 'Account manager', 'Services', 'Open', 'Overdue', 'Next deadline', 'Finished', 'On time %', 'Meetings', 'Files'], r.clients, 'clients-report.csv',
+    c => [c.name.replace(/^SAMPLE - /, ''), cap(c.status), c.industry || '-', c.owner_name || '-', c.services.join('; '), c.open, c.overdue, c.next_due ? fmtDate(c.next_due) + ' ' + c.next_title : '-', c.done, c.on_time_pct === null ? '-' : c.on_time_pct + '%', c.meetings, c.files], c => { location.hash = '#/clients/' + c.id; }));
+  wrap.appendChild(table('Deadlines and tasks in this report (' + r.items.length + ')', ['Due', 'What', 'Client', 'Service', 'Assigned to', 'Status'], r.items, 'deadlines-report.csv',
+    i => [i.due_date, i.title, i.client_name || '-', i.service || '-', (i.assignees || []).map(a => a.name).join(', ') || '-', i.state], i => { location.hash = '#/deadlines/' + i.id; }));
   wrap.appendChild(table('Service lines', ['Service', 'Open', 'Overdue', 'Finished', 'Finished on time'], r.services, 'service-lines.csv', x => [x.service, x.open, x.overdue, x.done, x.on_time]));
   wrap.appendChild(table('Social media', ['Month', 'Published', 'Planned', 'Facebook', 'Instagram'], r.posts, 'social-media.csv', x => [mName(x.month), x.posted, x.planned, x.Facebook, x.Instagram]));
   return wrap;
@@ -1359,7 +1624,7 @@ function backupCard() {
 
 // ------------------------------------------------------------------ start
 async function start() {
-  if (/^#\/reset\//.test(location.hash)) { await route(); setTimeout(hideSplash, 600); return; }
+  if (/^#\/(reset|unsubscribe)\//.test(location.hash)) { await route(); setTimeout(hideSplash, 600); return; }
   try {
     const me = await get('/api/me');
     S.user = me;

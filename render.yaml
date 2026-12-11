@@ -26,3 +26,7 @@ services:
         value: https://hub.taskuscs.com
       - key: HUB_TRUST_PROXY
         value: "1"
+      - key: HUB_GMAIL_ADDRESS
+        sync: false
+      - key: HUB_GMAIL_APP_PASSWORD
+        sync: false

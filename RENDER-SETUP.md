@@ -38,7 +38,7 @@ The region is set to Virginia (US East). It cannot be changed after the service 
 3. Back on Render click **Verify**. HTTPS is added automatically. It can take from a few minutes up to an hour.
 
 ## Step 5 - Switch on alerts
-1. In the app open **Settings**. Under email, enter the Gmail address and a Gmail **app password** (Google account, Security, 2-Step Verification must be on, then App passwords). Save and press the test button. Check the inbox.
+1. Create a Gmail **app password** (Google account, Security, 2-Step Verification must be on, then App passwords). On Render, **Environment**, add `HUB_GMAIL_ADDRESS` (the mailbox) and `HUB_GMAIL_APP_PASSWORD` (the app password). Then in the app open **Settings**, tick **Send emails through Gmail**, fill in **Send as** and **Client replies go to**, save and press the test button. Check the inbox.
 2. WhatsApp can wait. It needs a Meta WhatsApp Business account and an approved message template.
 3. Each person opens **Settings** and chooses which alerts they want.
 
