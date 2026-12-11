@@ -212,6 +212,22 @@ def main():
         s, r = a.call("GET", "/../server.py", raw=True); check("path traversal blocked", s == 404)
         s, r = a.call("GET", "/%2e%2e/server.py", raw=True); check("encoded traversal blocked", s == 404)
         s, r = a.call("GET", "/data/taskus-hub.db", raw=True); check("database not downloadable", s == 404)
+
+        print("\nInstall as an app (update 5)")
+        s, r = a.call("GET", "/manifest.webmanifest", raw=True)
+        mf = json.loads(r) if s == 200 else {}
+        check("app manifest served as a manifest", s == 200 and "manifest+json" in a.last_headers.get("Content-Type", ""))
+        check("manifest has an app id, start page and own window", mf.get("id") == "/" and mf.get("start_url") == "/" and mf.get("scope") == "/" and mf.get("display") == "standalone")
+        sizes = {(i["sizes"], i.get("purpose", "any")) for i in mf.get("icons", [])}
+        check("manifest has normal and maskable icons", {("192x192", "any"), ("512x512", "any"), ("192x192", "maskable"), ("512x512", "maskable")} <= sizes, str(sizes))
+        for i in mf.get("icons", []):
+            s, r = a.call("GET", i["src"], raw=True); check("icon %s %s is there" % (i["sizes"], i.get("purpose", "any")), s == 200 and r[:8] == b"\x89PNG\r\n\x1a\n")
+        s, r = a.call("GET", "/sw.js", raw=True)
+        check("service worker served as JavaScript", s == 200 and "javascript" in a.last_headers.get("Content-Type", "") and b"offline.html" in r)
+        check("service worker never stores pages or data", b"cache.put" not in r and b"/api/" not in r)
+        s, r = a.call("GET", "/offline.html", raw=True); check("offline page served without logging in", s == 200 and b"No internet" in r)
+        check("offline page runs no script", b"<script" not in r)
+        s, r = a.call("GET", "/", raw=True); check("home page links the manifest", b'rel="manifest"' in r)
         s, r = a.call("POST", "/api/logout"); s, r = a.call("GET", "/api/me"); check("logout ends session", s == 401)
     finally:
         srv.terminate()
@@ -224,6 +240,7 @@ def main():
     feature_checks()
     messaging_checks()
     update4_checks()
+    update5_checks()
     print("\n%d passed, %d failed" % (PASS, FAIL))
     sys.exit(1 if FAIL else 0)
 
@@ -796,6 +813,39 @@ def messaging_checks():
         s, r = st.call("POST", "/api/clients/%d/email" % cid, {"to": ["maria@palm.sr"], "subject": "Vraag", "body": "Beste Maria"})
         check("staff can email a client", s == 200 and r["status"] == "sent", str(r))
 
+        print("\nEmail: team welcome (update 5)")
+        mc.only_clients = False
+        n0 = len(mc.msgs)
+        s, r = d.call("POST", "/api/users", {"name": "Tara Team", "email": "tara@taskuscs.com", "role": "staff", "send_welcome": True})
+        check("new team login can get a welcome email", s == 200 and r["welcome"] == "sending" and r["temp_password"] and mc.wait(n0 + 1), str(r))
+        rc, m = mc.msgs[-1]; tlink = re.search(r"https://hub\.taskuscs\.com/#/reset/([A-Za-z0-9_\-]+)", body_of(m))
+        check("team welcome goes only to the new person, with a set-password link", rc == ["tara@taskuscs.com"] and m["Subject"] == "Your TaskUs Hub login" and tlink is not None)
+        check("team welcome says who made the login and mentions installing", "Shine" in body_of(m) and "install TaskUs Hub" in body_of(m))
+        con = sqlite3.connect(dbp)
+        exp = con.execute("SELECT expires FROM pw_resets WHERE user_id=(SELECT id FROM users WHERE email='tara@taskuscs.com')").fetchone()[0]
+        logged = con.execute("SELECT body FROM alert_log WHERE subject='Your TaskUs Hub login'").fetchall(); con.close()
+        hours = (dt.datetime.strptime(exp, "%Y-%m-%d %H:%M:%S") - dt.datetime.utcnow()).total_seconds() / 3600
+        check("team welcome link lasts 72 hours", 71 < hours <= 72.1, str(hours))
+        check("team welcome link not kept in the sent-messages list", logged and all("/#/reset/" not in b[0] for b in logged))
+        n1 = len(mc.msgs)
+        s, r = Client().call("POST", "/api/password/reset", {"token": tlink.group(1), "new": "Tara-team-pass-2026"})
+        check("team member chooses a password with the welcome link", s == 200)
+        time.sleep(.8); check("no 'password was reset' warning for a first team password", len(mc.msgs) == n1)
+        tc = Client(); s, r = tc.call("POST", "/api/login", {"email": "tara@taskuscs.com", "password": "Tara-team-pass-2026"})
+        check("team member logs in without a forced change", s == 200 and r["user"]["must_change"] == 0)
+        n0 = len(mc.msgs)
+        s, r = d.call("POST", "/api/users", {"name": "Quiet Person", "email": "quiet@taskuscs.com", "role": "staff"})
+        time.sleep(.8); check("no welcome email unless asked", s == 200 and r["welcome"] == "off" and len(mc.msgs) == n0)
+        tid = [u for u in d.call("GET", "/api/users")[1] if u["email"] == "quiet@taskuscs.com"][0]["id"]
+        s, r = st.call("POST", "/api/users/%d/welcome" % tid); check("only directors send a team welcome email", s == 403)
+        s, r = d.call("POST", "/api/users/%d/welcome" % tid)
+        check("director sends a team welcome email later", s == 200 and r["welcome"] == "sending" and mc.wait(n0 + 1) and mc.msgs[-1][0] == ["quiet@taskuscs.com"])
+        me_id = d.call("GET", "/api/me")[1]["id"]
+        s, r = d.call("POST", "/api/users/%d/welcome" % me_id); check("no welcome email to yourself", s == 400)
+        d.call("PUT", "/api/users/%d" % tid, {"name": "Quiet Person", "role": "staff", "active": False})
+        s, r = d.call("POST", "/api/users/%d/welcome" % tid); check("no welcome email to a switched-off login", s == 400)
+        mc.only_clients = True
+
         print("\nEmail: stop link and portal switch")
         con = sqlite3.connect(dbp); tok = con.execute("SELECT unsub_token FROM clients WHERE id=?", (cid,)).fetchone()[0]; con.close()
         s, r = Client().call("POST", "/api/unsubscribe", {"token": "x" * 30}); check("made-up stop link refused", s == 400)
@@ -1012,6 +1062,134 @@ def update4_checks():
             srv.kill()
         shutil.rmtree(tmp, ignore_errors=True)
         BASE = old_base
+
+# ---------------------------------------------------------------- update 5: feedback inbox and automatic error reports
+PNG_1PX = bytes.fromhex("89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c6360000002000005"
+                        "0001e2266a2d0000000049454e44ae426082")
+
+
+def update5_checks():
+    global BASE
+    port = PORT + 15
+    old_base, BASE = BASE, "http://127.0.0.1:%d" % port
+    tmp = tempfile.mkdtemp()
+    mc = MailCatcher()
+    first = "First-password-2026"
+    env = dict(os.environ, HUB_DATA_DIR=tmp, HUB_PORT=str(port), HUB_HOST="127.0.0.1", HUB_NO_SAMPLE="1", HUB_INITIAL_PASSWORD=first,
+               HUB_REQUIRE_2FA="0", HUB_TEST_SMTP="127.0.0.1:%d" % mc.port, HUB_GMAIL_ADDRESS="shine@taskuscs.com",
+               HUB_GMAIL_APP_PASSWORD="render-secret-pw", HUB_PUBLIC_URL="https://hub.taskuscs.com")
+    os.makedirs(tmp, exist_ok=True)
+    json.dump({"gmail": {"enabled": True}}, open(os.path.join(tmp, "config.json"), "w"))
+    srv = subprocess.Popen([sys.executable, os.path.join(ROOT, "server.py")], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    dbp = os.path.join(tmp, "taskus-hub.db")
+    try:
+        for _ in range(50):
+            try:
+                urllib.request.urlopen(BASE + "/healthz", timeout=1); break
+            except Exception:
+                time.sleep(.2)
+        print("\nFeedback (update 5)")
+        d = Client(); d.call("POST", "/api/login", {"email": "shine@taskuscs.com", "password": first})
+        d.call("POST", "/api/password", {"old": first, "new": "Shine-feedback-2026"})
+        s, r = d.call("POST", "/api/users", {"name": "Sam Staff", "email": "sam@taskuscs.com", "role": "staff"}); spw = r["temp_password"]
+        st = Client(); st.call("POST", "/api/login", {"email": "sam@taskuscs.com", "password": spw}); st.call("POST", "/api/password", {"old": spw, "new": "Sam-feedback-2026"})
+        s, r = d.call("POST", "/api/clients", {"name": "Palm Trading N.V.", "email": "info@palm.sr"}); cid = r["id"]
+        s, r = d.call("POST", "/api/clients/%d/portal-user" % cid, {"name": "Maria Palm", "email": "maria@palm.sr", "send_welcome": False}); mpw = r["temp_password"]
+        cl = Client(); cl.call("POST", "/api/login", {"email": "maria@palm.sr", "password": mpw}); cl.call("POST", "/api/password", {"old": mpw, "new": "Maria-feedback-2026"})
+        s, r = d.call("POST", "/api/clients", {"name": "Other Co", "email": "info@other.sr"}); cid2 = r["id"]
+        s, r = d.call("POST", "/api/clients/%d/portal-user" % cid2, {"name": "Otto Other", "email": "otto@other.sr", "send_welcome": False}); opw = r["temp_password"]
+        oc = Client(); oc.call("POST", "/api/login", {"email": "otto@other.sr", "password": opw}); oc.call("POST", "/api/password", {"old": opw, "new": "Otto-feedback-2026"})
+        time.sleep(.5); n0 = len(mc.msgs)
+
+        s, r = st.call("POST", "/api/feedback", {"kind": "error", "message": "The calendar does not open", "page": "#/meetings"})
+        check("staff sends an error report", s == 200 and r["id"])
+        sid = r["id"]
+        check("every director gets an email by default", mc.wait(n0 + 4) and sorted(x[0][0] for x in mc.msgs[n0:n0 + 4]) == ["ben@taskuscs.com", "jerome@taskuscs.com", "kim@taskuscs.com", "shine@taskuscs.com"],
+              str([x[0] for x in mc.msgs[n0:]]))
+        m = mc.msgs[n0][1]
+        check("email says what and who", "Something is wrong from Sam Staff" in m["Subject"] and "The calendar does not open" in body_of(m) and "#/feedback/%d" % sid in body_of(m))
+        s, r = st.call("POST", "/api/feedback", {"kind": "nonsense", "message": "x"}); check("unknown kind refused", s == 400)
+        s, r = st.call("POST", "/api/feedback", {"kind": "idea", "message": "  "}); check("empty message refused", s == 400)
+        s, r = st.call("POST", "/api/feedback/%d/screenshot?name=shot.png" % sid, data=PNG_1PX); check("sender adds a screenshot", s == 200)
+        shot = r["id"]
+        s, r = st.call("POST", "/api/feedback/%d/screenshot?name=notes.pdf" % sid, data=b"%PDF-1.4 x"); check("screenshot must be an image", s == 400)
+        s, r = d.call("POST", "/api/feedback/%d/screenshot?name=shot.png" % sid, data=PNG_1PX); check("only the sender adds screenshots", s == 404)
+
+        n1 = len(mc.msgs)
+        s, r = cl.call("POST", "/api/feedback", {"kind": "correction", "message": "Our address is wrong", "page": "#/reset/abcdefghijklmnopqrstuvwxyz123456"}); cfid = r["id"]
+        check("client sends a correction", s == 200 and mc.wait(n1 + 4) and "Maria Palm (client: Palm Trading N.V.)" in mc.msgs[-1][1]["Subject"])
+        s, r = oc.call("POST", "/api/feedback", {"kind": "comment", "message": "Nice portal"})
+        s, mine = cl.call("GET", "/api/feedback/mine")
+        check("client sees only their own feedback", s == 200 and [f["message"] for f in mine] == ["Our address is wrong"])
+        check("links with tokens are not stored", mine[0]["page"] == "#/reset/[hidden]", mine[0]["page"])
+        s, r = cl.call("GET", "/api/feedback"); check("client cannot open the inbox", s == 403)
+        s, r = st.call("GET", "/api/feedback"); check("staff cannot open the inbox", s == 403)
+        s, r = oc.call("GET", "/api/files/%d/view" % shot, raw=True); check("other people cannot see a screenshot", s == 404)
+        s, r = cl.call("GET", "/api/files/%d/view" % shot, raw=True); check("a client cannot see staff screenshots", s == 404)
+        s, r = st.call("GET", "/api/files/%d/view" % shot, raw=True); check("sender sees their screenshot", s == 200 and r[:4] == b"\x89PNG")
+        s, r = d.call("GET", "/api/files/%d/view" % shot, raw=True); check("director sees the screenshot", s == 200)
+        s, r = d.call("GET", "/api/files?entity=feedback&id=%d" % sid); check("screenshots are not in the normal file lists", s == 400)
+
+        s, inbox = d.call("GET", "/api/feedback")
+        check("director inbox lists everything with sender", s == 200 and len(inbox) == 3 and {f["sender"] for f in inbox} == {"Sam Staff", "Maria Palm", "Otto Other"})
+        s, me = d.call("GET", "/api/me"); check("director sees the count of new feedback", me["feedback_new"] == 3)
+        s, r = st.call("PUT", "/api/feedback/%d" % cfid, {"status": "done"}); check("staff cannot change feedback", s == 403)
+        s, r = d.call("PUT", "/api/feedback/%d" % cfid, {"status": "progress", "reply": "Thanks Maria, we are fixing it."}); check("director replies", s == 200)
+        s, me = cl.call("GET", "/api/me"); check("client sees there is a new reply", me["feedback_replies"] == 1)
+        s, mine = cl.call("GET", "/api/feedback/mine?seen=1")
+        check("client sees status and reply", mine[0]["status"] == "progress" and mine[0]["reply"] == "Thanks Maria, we are fixing it." and mine[0]["reply_new"])
+        s, me = cl.call("GET", "/api/me"); check("reply marked as read", me["feedback_replies"] == 0)
+        s, r = d.call("PUT", "/api/feedback/%d" % sid, {"status": "done", "reply": "Fixed"})
+        s, r = st.call("GET", "/api/notifications") if False else (None, None)
+        con = sqlite3.connect(dbp); nt = con.execute("SELECT message FROM notifications WHERE user_id=(SELECT id FROM users WHERE email='sam@taskuscs.com')").fetchall(); con.close()
+        check("staff sender gets an in-app notice", any("Done" in x[0] and "replied" in x[0] for x in nt), str(nt))
+        s, r = d.call("PUT", "/api/feedback/%d" % sid, {"status": "closed"}); check("unknown status refused", s == 400)
+
+        print("\nFeedback recipients")
+        s, cfgs = d.call("GET", "/api/settings")
+        users = {u["email"]: u["id"] for u in d.call("GET", "/api/users")[1]}
+        base = {"timezone": "America/Paramaribo", "reminder_days": [7, 3, 1, 0], "gmail": {"enabled": True}}
+        s, r = d.call("PUT", "/api/settings", dict(base, feedback_to=[users["maria@palm.sr"]])); check("client logins cannot receive feedback", s == 400)
+        s, r = d.call("PUT", "/api/settings", dict(base, feedback_to=[users["sam@taskuscs.com"], users["shine@taskuscs.com"]])); check("recipients saved", s == 200)
+        n2 = len(mc.msgs)
+        s, r = oc.call("POST", "/api/feedback", {"kind": "idea", "message": "Add WhatsApp"})
+        mc.wait(n2 + 2); time.sleep(.5)
+        check("only the chosen people get the email", sorted(x[0][0] for x in mc.msgs[n2:]) == ["sam@taskuscs.com", "shine@taskuscs.com"], str([x[0] for x in mc.msgs[n2:]]))
+        d.call("PUT", "/api/settings", dict(base, feedback_to=[]))
+
+        print("\nAutomatic error reports")
+        n3 = len(mc.msgs)
+        rep = {"message": "TypeError: x is undefined password=Secret123 for maria@palm.sr", "source": "/app.js:10:5",
+               "stack": "at render (app.js:10)\ntoken: abcdefghijklmnopqrstuvwxyz0123456789", "page": "#/reset/abcdefghijklmnopqrstuvwxyz0123"}
+        s, r = st.call("POST", "/api/feedback/auto", rep); check("screen error reported", s == 200 and r["ok"])
+        check("directors get one email about it", mc.wait(n3 + 4) and "Automatic error report" in mc.msgs[-1][1]["Subject"])
+        for _ in range(3):
+            st.call("POST", "/api/feedback/auto", rep)
+        time.sleep(.6)
+        s, inbox = d.call("GET", "/api/feedback")
+        auto = [f for f in inbox if f["auto"]]
+        check("repeats are counted, not emailed again", len(auto) == 1 and auto[0]["count"] == 4 and len(mc.msgs) == n3 + 4, "%s %s" % (auto and auto[0]["count"], len(mc.msgs) - n3))
+        txt = json.dumps(auto)
+        check("no password, email address or token kept", "Secret123" not in txt and "maria@palm.sr" not in txt and "abcdefghijklmnopqrstuvwxyz" not in txt, txt[:300])
+        s, mine = st.call("GET", "/api/feedback/mine"); check("automatic reports are not in the sender's own list", all(not f["auto"] for f in mine))
+        anon = Client()
+        got = [anon.call("POST", "/api/feedback/auto", {"message": "flood %d" % i})[1].get("ok") for i in range(14)]
+        check("error reports without a login are rate limited", got[:9].count(True) >= 5 and got[-1] is False, str(got))
+        s, r = anon.call("POST", "/api/feedback", {"kind": "idea", "message": "x"}); check("feedback needs a login", s == 401)
+
+        s, r = d.call("DELETE", "/api/feedback/%d" % sid); check("director deletes feedback", s == 200)
+        s, r = d.call("GET", "/api/files/%d/view" % shot, raw=True); check("its screenshot is gone too", s == 404)
+        s, r = d.call("GET", "/api/export"); check("export includes feedback", "feedback" in r)
+    finally:
+        srv.terminate()
+        try:
+            srv.wait(5)
+        except Exception:
+            srv.kill()
+        mc.srv.shutdown()
+        shutil.rmtree(tmp, ignore_errors=True)
+        BASE = old_base
+
 
 if __name__ == "__main__":
     main()

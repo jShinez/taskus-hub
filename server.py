@@ -111,6 +111,7 @@ DEFAULT_CONFIG = {
     "secure_cookies": False,
     "gmail": {"enabled": False, "address": "", "app_password": "", "from_address": "",
               "from_name": "TaskUs Corporate Services", "reply_to": ""},
+    "feedback_to": [],  # user ids who get feedback and error reports; empty = every active director
     "whatsapp": {"enabled": False, "phone_number_id": "", "access_token": "", "template_name": "",
                  "template_language": "en"},
 }
@@ -240,6 +241,12 @@ CREATE INDEX IF NOT EXISTS idx_files_entity ON files(entity, entity_id);
 CREATE TABLE IF NOT EXISTS pw_resets(token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL, expires TEXT NOT NULL, used INTEGER DEFAULT 0, created TEXT);
 CREATE TABLE IF NOT EXISTS login_challenges(token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL, expires TEXT NOT NULL, attempts INTEGER DEFAULT 0);
 CREATE INDEX IF NOT EXISTS idx_items_due ON items(due_date, status);
+CREATE TABLE IF NOT EXISTS feedback(
+  id INTEGER PRIMARY KEY, user_id INTEGER, client_id INTEGER, kind TEXT NOT NULL, message TEXT NOT NULL, page TEXT DEFAULT '',
+  status TEXT DEFAULT 'new', reply TEXT DEFAULT '', replied_by INTEGER, replied_at TEXT, reply_seen INTEGER DEFAULT 1,
+  auto INTEGER DEFAULT 0, sig TEXT DEFAULT '', count INTEGER DEFAULT 1, last_seen TEXT, device TEXT DEFAULT '', created TEXT, updated TEXT);
+CREATE INDEX IF NOT EXISTS idx_feedback_status ON feedback(status, auto);
+CREATE INDEX IF NOT EXISTS idx_feedback_user ON feedback(user_id);
 CREATE INDEX IF NOT EXISTS idx_items_client ON items(client_id);
 CREATE INDEX IF NOT EXISTS idx_notif_user ON notifications(user_id, read);
 CREATE TABLE IF NOT EXISTS item_assignees(item_id INTEGER NOT NULL, user_id INTEGER NOT NULL, PRIMARY KEY(item_id, user_id));
@@ -1384,7 +1391,7 @@ def r_pw_reset(ctx):
     h, s = hash_pw(new)
     ctx.c.execute("UPDATE users SET pw_hash=?, pw_salt=?, must_change=0 WHERE id=?", (h, s, u["id"]))
     ctx.c.execute("UPDATE pw_resets SET used=1 WHERE user_id=?", (u["id"],))
-    if not (u["role"] == "client" and u["must_change"]):  # a client's first password from the welcome email needs no warning
+    if not u["must_change"]:  # a first password chosen from a welcome email needs no warning
         security_mail(u["id"], "Your TaskUs Hub password was reset",
                       "Your password was reset with an emailed link. If this was not you, ask a director to reset your password at once.")
     ctx.c.execute("DELETE FROM sessions WHERE user_id=?", (u["id"],))
@@ -1479,6 +1486,8 @@ def r_me(ctx):
     u["lan_urls"] = lan_urls()
     u["perms"] = user_perms(ctx.c, ctx.user)
     u["role_key"] = ctx.user.get("role_key") or ""
+    u["feedback_new"] = one(ctx.c, "SELECT COUNT(*) n FROM feedback WHERE status='new'")["n"] if ctx.user["role"] == "director" else 0
+    u["feedback_replies"] = one(ctx.c, "SELECT COUNT(*) n FROM feedback WHERE user_id=? AND auto=0 AND reply_seen=0", (ctx.user["id"],))["n"]
     rk = one(ctx.c, "SELECT name FROM roles WHERE key=?", (u["role_key"],)) if ctx.user["role"] == "staff" else None
     u["role_name"] = "Director" if ctx.user["role"] == "director" else (rk["name"] if rk else ("Client" if ctx.user["role"] == "client" else "Staff"))
     return u
@@ -1735,7 +1744,53 @@ def welcome_text(u, cl, link):
             % (first, cl["name"], WELCOME_HOURS, link, public_base(), u["email"]))
 
 
+def team_welcome_text(u, by_name, link):
+    first = u["name"].split(" ")[0]
+    two_step = ("At your first login you also set up two-step verification: install Google Authenticator or "
+                "Microsoft Authenticator on your phone first.\n\n") if REQUIRE_2FA else ""
+    return ("Your TaskUs Hub login",
+            "Hello %s,\n\n%s has made a TaskUs Hub login for you.\n\n"
+            "Choose your own password within %d hours with this link (it works once):\n%s\n\n"
+            "After that, log in at %s with this email address: %s\n\n%s"
+            "Tip: once you are logged in, install TaskUs Hub on your computer or phone. You then open it with one click "
+            "from your desktop, Dock or home screen.\n\nTaskUs Hub"
+            % (first, by_name, WELCOME_HOURS, link, public_base(), u["email"], two_step))
+
+
+def queue_team_welcome(ctx, u):
+    """Staff or director login: email a link (valid 72 hours) to choose their own password."""
+    token = secrets.token_urlsafe(32)
+    ctx.c.execute("DELETE FROM pw_resets WHERE user_id=? OR expires < ?", (u["id"], utcnow_s()))
+    ctx.c.execute("INSERT INTO pw_resets(token_hash,user_id,expires,created) VALUES(?,?,?,?)",
+                  (tok_hash(token), u["id"], utc_in(WELCOME_HOURS * 60), utcnow_s()))
+    subj, body = team_welcome_text(u, ctx.user["name"], "%s/#/reset/%s" % (public_base(), token))
+    log_act(ctx.c, ctx.user["id"], "Sent team welcome email to " + u["email"])
+    ready = gmail_ready()
+    ctx.c.commit()
+    uid = u["id"]
+
+    def work():
+        c = db()
+        try:
+            row = one(c, "SELECT * FROM users WHERE id=? AND active=1", (uid,))
+            if row:
+                send_email(c, row, subj, body,
+                           log_body="Team welcome email with a set-password link (the link itself is not stored here).")
+                c.commit()
+        except Exception as e:
+            print("Team welcome email error:", repr(e))
+        finally:
+            c.close()
+    threading.Thread(target=work, daemon=True).start()
+    return "sending" if ready else "preview"
+
+
 def queue_welcome(ctx, uid):
+    t = one(ctx.c, "SELECT * FROM users WHERE id=? AND active=1", (uid,))
+    if t and t["role"] in ("director", "staff"):
+        if t["id"] == ctx.user["id"]:
+            raise ApiError(400, "You cannot send a welcome email to yourself")
+        return queue_team_welcome(ctx, t)
     u = one(ctx.c, "SELECT * FROM users WHERE id=? AND role='client' AND active=1", (uid,))
     cl = one(ctx.c, "SELECT * FROM clients WHERE id=?", (u["client_id"],)) if u else None
     if not u or not cl:
@@ -2580,7 +2635,10 @@ def r_user_new(ctx):
                         (S(b, "name", 80, True), email, role, S(b, "title", 80), S(b, "phone", 40), S(b, "whatsapp", 40),
                          h, s, secrets.token_urlsafe(24), utcnow_s(), role_key))
     log_act(ctx.c, ctx.user["id"], "Added team login: %s (%s)" % (email, role))
-    return {"id": cur.lastrowid, "email": email, "temp_password": pw}
+    welcome = "off"
+    if B(b, "send_welcome", 0):
+        welcome = queue_team_welcome(ctx, one(ctx.c, "SELECT * FROM users WHERE id=?", (cur.lastrowid,)))
+    return {"id": cur.lastrowid, "email": email, "temp_password": pw, "welcome": welcome}
 
 
 @route("PUT", r"/api/users/(?P<id>\d+)")
@@ -2703,6 +2761,14 @@ def r_settings_save(ctx):
     pw = str(g.get("app_password", ""))
     if pw and pw != "********" and not ENV_GMAIL_PW:
         CONFIG["gmail"]["app_password"] = pw.strip()
+    if "feedback_to" in b:
+        ft = b.get("feedback_to") or []
+        if not isinstance(ft, list) or len(ft) > 20 or any(not isinstance(x, int) for x in ft):
+            raise ApiError(400, "Invalid feedback recipients")
+        ok_ids = {r["id"] for r in rows(ctx.c, "SELECT id FROM users WHERE active=1 AND role IN ('director','staff')")}
+        if any(x not in ok_ids for x in ft):
+            raise ApiError(400, "Feedback can only go to active team logins")
+        CONFIG["feedback_to"] = sorted(set(ft))
     CONFIG["whatsapp"]["enabled"] = B(w, "enabled") == 1
     CONFIG["whatsapp"]["phone_number_id"] = digits(S(w, "phone_number_id", 40))
     tk = str(w.get("access_token", ""))
@@ -2736,9 +2802,219 @@ def r_settings_test(ctx):
 def r_export(ctx):
     need_director(ctx)
     out = {"exported": utcnow_s()}
-    for t in ["clients", "client_services", "contacts", "items", "item_assignees", "meetings", "posts", "todos", "industries", "roles", "activity"]:
+    for t in ["clients", "client_services", "contacts", "items", "item_assignees", "meetings", "posts", "todos", "industries", "roles", "activity", "feedback"]:
         out[t] = rows(ctx.c, "SELECT * FROM %s" % t)
     return out
+
+
+# ----- feedback from staff and clients, and automatic error reports (update 5)
+FEEDBACK_KINDS = {"error": "Something is wrong", "correction": "Correction", "idea": "New idea", "comment": "Comment"}
+FEEDBACK_STATUS = ("new", "progress", "done")
+FEEDBACK_SHOTS = 3
+
+
+def scrub(text, n):
+    """Error reports and page addresses never keep passwords, links with tokens or email addresses."""
+    t = str(text or "")
+    t = re.sub(r"#/(reset|unsubscribe)/\S*", r"#/\1/[hidden]", t)
+    t = re.sub(r"(?i)\b(password|passwd|pw|new|old|token|secret|code|app_password|access_token)(\W{0,3})[:=]\s*\S+", r"\1\2=[hidden]", t)
+    t = re.sub(r"[\w.+-]+@[\w-]+(\.[\w-]+)+", "[email]", t)
+    t = re.sub(r"[A-Za-z0-9_\-]{24,}", "[hidden]", t)
+    return t[:n]
+
+
+def feedback_recipients(c):
+    ids = [i for i in (CONFIG.get("feedback_to") or []) if isinstance(i, int)]
+    if ids:
+        rs = rows(c, "SELECT * FROM users WHERE active=1 AND role IN ('director','staff') AND id IN (%s)" % ",".join("?" * len(ids)), ids)
+        if rs:
+            return rs
+    return rows(c, "SELECT * FROM users WHERE active=1 AND role='director' ORDER BY id")
+
+
+def feedback_alert(c, fb_id, subject, body):
+    """In-app notice now, and an email to each recipient (only goes out once Gmail is connected; otherwise shown under Alerts)."""
+    recips = feedback_recipients(c)
+    for u in recips:
+        notify(c, u["id"], "feedback", subject, "#/feedback/%d" % fb_id)
+    ids = [u["id"] for u in recips]
+
+    def work():
+        c2 = db()
+        try:
+            for uid in ids:
+                u = one(c2, "SELECT * FROM users WHERE id=? AND active=1", (uid,))
+                if u:
+                    send_email(c2, u, "TaskUs Hub: " + subject[:120], body + "\n\nOpen it in TaskUs Hub: %s/#/feedback/%d" % (public_base(), fb_id))
+            c2.commit()
+        except Exception as e:
+            print("Feedback email error:", repr(e))
+        finally:
+            c2.close()
+    threading.Thread(target=work, daemon=True).start()
+
+
+def feedback_public(c, r, for_director):
+    d = {k: r[k] for k in ("id", "kind", "message", "page", "status", "reply", "replied_at", "created", "updated", "auto", "count", "last_seen")}
+    d["kind_label"] = "Automatic error report" if r["auto"] else FEEDBACK_KINDS.get(r["kind"], r["kind"])
+    d["reply_new"] = not r["reply_seen"]
+    d["screenshots"] = [x["id"] for x in rows(c, "SELECT id FROM files WHERE entity='feedback' AND entity_id=? ORDER BY id", (r["id"],))]
+    if for_director:
+        u = one(c, "SELECT name,email,role FROM users WHERE id=?", (r["user_id"],)) if r["user_id"] else None
+        cl = one(c, "SELECT name FROM clients WHERE id=?", (r["client_id"],)) if r["client_id"] else None
+        d.update(sender=u["name"] if u else "", sender_email=u["email"] if u else "", sender_role=u["role"] if u else "",
+                 client_name=cl["name"] if cl else "", device=r["device"])
+    return d
+
+
+@route("POST", r"/api/feedback", roles=ANY_ROLE)
+def r_feedback_new(ctx):
+    kind = E(ctx.body, "kind", list(FEEDBACK_KINDS), "comment")
+    msg = S(ctx.body, "message", 4000, True)
+    key = "feedback|%d" % ctx.user["id"]
+    if rl_blocked(key, 20, 3600):
+        raise ApiError(429, "You sent a lot of feedback in the last hour. Please try again later.")
+    rl_hit(key, 3600)
+    page = scrub(S(ctx.body, "page", 200), 200)
+    now = utcnow_s()
+    cur = ctx.c.execute("""INSERT INTO feedback(user_id,client_id,kind,message,page,device,created,updated,last_seen)
+                           VALUES(?,?,?,?,?,?,?,?,?)""",
+                        (ctx.user["id"], ctx.user.get("client_id"), kind, msg, page,
+                         scrub(ctx.handler.headers.get("User-Agent", ""), 200), now, now, now))
+    fid = cur.lastrowid
+    who = ctx.user["name"]
+    if ctx.user["role"] == "client":
+        cl = one(ctx.c, "SELECT name FROM clients WHERE id=?", (ctx.user["client_id"],))
+        who += " (client: %s)" % (cl["name"] if cl else "?")
+    subject = "%s from %s" % (FEEDBACK_KINDS[kind], who)
+    feedback_alert(ctx.c, fid, subject, "%s\n\n%s\n\nScreen: %s" % (subject, msg, page or "-"))
+    log_act(ctx.c, ctx.user["id"], "Sent feedback: " + FEEDBACK_KINDS[kind])
+    return {"id": fid}
+
+
+@route("POST", r"/api/feedback/(?P<id>\d+)/screenshot", roles=ANY_ROLE)
+def r_feedback_shot(ctx, id):
+    fb = one(ctx.c, "SELECT * FROM feedback WHERE id=? AND user_id=? AND auto=0", (id, ctx.user["id"]))
+    if not fb:
+        raise ApiError(404, "Not found")
+    if fb["created"] < utc_in(-30):
+        raise ApiError(400, "Screenshots can only be added right after sending")
+    nm = clean_filename(q1(ctx, "name") or "screenshot.png")
+    if FILE_TYPES.get(nm.rsplit(".", 1)[-1].lower() if "." in nm else "", ("",))[0] != "image":
+        raise ApiError(400, "A screenshot must be an image: JPG, PNG, GIF, WebP or HEIC.")
+    if one(ctx.c, "SELECT COUNT(*) n FROM files WHERE entity='feedback' AND entity_id=?", (id,))["n"] >= FEEDBACK_SHOTS:
+        raise ApiError(400, "Up to %d screenshots per message." % FEEDBACK_SHOTS)
+    return {"id": store_upload(ctx.c, ctx.user, "feedback", id, nm, ctx.raw, False)}
+
+
+@route("GET", r"/api/feedback/mine", roles=ANY_ROLE)
+def r_feedback_mine(ctx):
+    rs = rows(ctx.c, "SELECT * FROM feedback WHERE user_id=? AND auto=0 ORDER BY id DESC LIMIT 50", (ctx.user["id"],))
+    out = [feedback_public(ctx.c, r, False) for r in rs]
+    if q1(ctx, "seen") == "1":
+        ctx.c.execute("UPDATE feedback SET reply_seen=1 WHERE user_id=? AND reply_seen=0", (ctx.user["id"],))
+    return out
+
+
+@route("GET", r"/api/feedback")
+def r_feedback_list(ctx):
+    need_director(ctx)
+    st = q1(ctx, "status")
+    q, args = "SELECT * FROM feedback", []
+    if st in FEEDBACK_STATUS:
+        q += " WHERE status=?"; args.append(st)
+    q += " ORDER BY CASE status WHEN 'new' THEN 0 WHEN 'progress' THEN 1 ELSE 2 END, COALESCE(last_seen, created) DESC LIMIT 300"
+    return [feedback_public(ctx.c, r, True) for r in rows(ctx.c, q, args)]
+
+
+@route("PUT", r"/api/feedback/(?P<id>\d+)")
+def r_feedback_edit(ctx, id):
+    need_director(ctx)
+    fb = one(ctx.c, "SELECT * FROM feedback WHERE id=?", (id,))
+    if not fb:
+        raise ApiError(404, "Not found")
+    status = E(ctx.body, "status", list(FEEDBACK_STATUS), fb["status"])
+    reply = S(ctx.body, "reply", 4000) if "reply" in ctx.body else fb["reply"]
+    now = utcnow_s()
+    changed_reply = reply != fb["reply"] and not fb["auto"]
+    ctx.c.execute("""UPDATE feedback SET status=?, reply=?, updated=?, replied_by=CASE WHEN ? THEN ? ELSE replied_by END,
+                     replied_at=CASE WHEN ? THEN ? ELSE replied_at END, reply_seen=CASE WHEN ? THEN 0 ELSE reply_seen END WHERE id=?""",
+                  (status, reply, now, changed_reply, ctx.user["id"], changed_reply, now, changed_reply and bool(reply), id))
+    if (changed_reply and reply) or (status != fb["status"] and not fb["auto"]):
+        label = {"new": "New", "progress": "In progress", "done": "Done"}[status]
+        notify(ctx.c, fb["user_id"], "feedback", "Your feedback: %s%s" % (label, " - TaskUs replied" if changed_reply and reply else ""), "#/settings")
+    log_act(ctx.c, ctx.user["id"], "Updated feedback #%d (%s)" % (id, status))
+    return {"ok": True}
+
+
+@route("DELETE", r"/api/feedback/(?P<id>\d+)")
+def r_feedback_delete(ctx, id):
+    need_director(ctx)
+    if not one(ctx.c, "SELECT id FROM feedback WHERE id=?", (id,)):
+        raise ApiError(404, "Not found")
+    remove_files_for(ctx.c, "feedback", id)
+    ctx.c.execute("DELETE FROM feedback WHERE id=?", (id,))
+    log_act(ctx.c, ctx.user["id"], "Deleted feedback #%d" % id)
+    return {"ok": True}
+
+
+AUTO_REPORTS_PER_DAY = 50   # new automatic reports a day, all together
+AUTO_EMAILS_PER_DAY = 10    # emails about automatic reports a day
+
+
+def record_auto_error(c, where, message, detail, page, user, device):
+    """One row per distinct error: a repeat only raises the counter. Emails only for a new error, and only a few a day."""
+    message, detail = scrub(message, 300), scrub(detail, 2000)
+    sig = hashlib.sha256(("%s|%s|%s" % (where, message, detail[:300])).encode()).hexdigest()[:32]
+    now = utcnow_s()
+    old = one(c, "SELECT id,status FROM feedback WHERE auto=1 AND sig=?", (sig,))
+    if old:
+        c.execute("UPDATE feedback SET count=count+1, last_seen=?, status=CASE WHEN status='done' THEN 'new' ELSE status END WHERE id=?", (now, old["id"]))
+        return old["id"], False
+    if rl_blocked("autoerr|all", AUTO_REPORTS_PER_DAY, 86400):
+        return None, False
+    rl_hit("autoerr|all", 86400)
+    text = "%s\n\n%s" % (message, detail) if detail else message
+    cur = c.execute("""INSERT INTO feedback(user_id,client_id,kind,message,page,auto,sig,device,created,updated,last_seen)
+                       VALUES(?,?,?,?,?,1,?,?,?,?,?)""",
+                    (user["id"] if user else None, (user or {}).get("client_id"), where, text, scrub(page, 200), sig,
+                     scrub(device, 200), now, now, now))
+    fid = cur.lastrowid
+    if not rl_blocked("autoerr|mail", AUTO_EMAILS_PER_DAY, 86400):
+        rl_hit("autoerr|mail", 86400)
+        who = (user["name"] + " (" + user["role"] + ")") if user else "someone who was not logged in"
+        feedback_alert(c, fid, "Automatic error report (%s)" % ("server" if where == "server" else "screen"),
+                       "TaskUs Hub hit an error while %s was using it.\n\n%s\n\nScreen: %s\n\nRepeats of the same error are counted, not emailed again."
+                       % (who, message, scrub(page, 200) or "-"))
+    return fid, True
+
+
+def server_error_report(method, path, exc):
+    import traceback
+    frames = traceback.extract_tb(exc.__traceback__)[-4:]
+    detail = "\n".join("%s line %d in %s" % (os.path.basename(f.filename), f.lineno, f.name) for f in frames)
+    c = db()
+    try:
+        record_auto_error(c, "server", "%s on %s %s" % (type(exc).__name__, method, re.sub(r"\d+", "N", path)), detail, "", None, "")
+        c.commit()
+    finally:
+        c.close()
+
+
+@route("POST", r"/api/feedback/auto", roles=None)
+def r_feedback_auto(ctx):
+    ip = client_ip(ctx.handler)
+    if rl_blocked("autoerr|ip|" + ip, 10, 3600):
+        return {"ok": False}
+    rl_hit("autoerr|ip|" + ip, 3600)
+    user = ctx.user if ctx.user and ctx.user["active"] else None
+    msg = S(ctx.body, "message", 1000) or "Unknown error"
+    detail = S(ctx.body, "stack", 4000)
+    src = S(ctx.body, "source", 300)
+    if src:
+        detail = ("At " + src + "\n" + detail).strip()
+    record_auto_error(ctx.c, "screen", msg, detail, S(ctx.body, "page", 300), user, ctx.handler.headers.get("User-Agent", ""))
+    return {"ok": True}
 
 
 @route("DELETE", r"/api/sample-data")
@@ -2995,6 +3271,11 @@ def r_file_delete(ctx, id):
 
 
 def file_allowed_for(c, user, f):
+    if f["entity"] == "feedback":  # feedback screenshots: directors and the person who sent them
+        if user["role"] == "director":
+            return True
+        fb = one(c, "SELECT user_id FROM feedback WHERE id=?", (f["entity_id"],))
+        return bool(fb) and fb["user_id"] == user["id"]
     if user["role"] in ("director", "staff"):
         return True
     if user["role"] != "client" or not f["shared"]:
@@ -4028,7 +4309,7 @@ class Handler(BaseHTTPRequestHandler):
                     n = int(self.headers.get("Content-Length") or 0)
                 except ValueError:
                     n = 0
-                is_upload = method == "POST" and path in ("/api/files", "/api/portal/files")
+                is_upload = method == "POST" and (path in ("/api/files", "/api/portal/files") or re.match(r"^/api/feedback/\d+/screenshot$", path) is not None)
                 if n > (MAX_UPLOAD + 4096 if is_upload else 1_000_000):
                     # read and throw away the body (up to 30 MB) so the sender sees our message instead of a broken connection
                     left = n if n <= 30 * 1048576 else 0
@@ -4123,6 +4404,10 @@ class Handler(BaseHTTPRequestHandler):
             self._send(e.code, {"error": e.msg})
         except Exception as e:
             print("Server error:", repr(e))
+            try:
+                server_error_report(method, path, e)
+            except Exception as e2:
+                print("Error report failed:", repr(e2))
             self._send(500, {"error": "Something went wrong on the server"})
 
     def current_user(self, c):

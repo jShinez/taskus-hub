@@ -33,7 +33,7 @@ const ICONS = {
   bell: 'M18 8a6 6 0 00-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.7 21a2 2 0 01-3.4 0',
   gear: 'M12 15a3 3 0 100-6 3 3 0 000 6zM19.4 15a1.7 1.7 0 00.3 1.8l.1.1a2 2 0 11-2.8 2.8l-.1-.1a1.7 1.7 0 00-1.8-.3 1.7 1.7 0 00-1 1.5V21a2 2 0 11-4 0v-.1a1.7 1.7 0 00-1.1-1.5 1.7 1.7 0 00-1.8.3l-.1.1a2 2 0 11-2.8-2.8l.1-.1a1.7 1.7 0 00.3-1.8 1.7 1.7 0 00-1.5-1H3a2 2 0 110-4h.1a1.7 1.7 0 001.5-1.1 1.7 1.7 0 00-.3-1.8l-.1-.1a2 2 0 112.8-2.8l.1.1a1.7 1.7 0 001.8.3H9a1.7 1.7 0 001-1.5V3a2 2 0 114 0v.1a1.7 1.7 0 001 1.5 1.7 1.7 0 001.8-.3l.1-.1a2 2 0 112.8 2.8l-.1.1a1.7 1.7 0 00-.3 1.8V9a1.7 1.7 0 001.5 1H21a2 2 0 110 4h-.1a1.7 1.7 0 00-1.5 1z',
   plus: 'M12 5v14M5 12h14', x: 'M18 6L6 18M6 6l12 12', repeat: 'M17 1l4 4-4 4M3 11V9a4 4 0 014-4h14M7 23l-4-4 4-4M21 13v2a4 4 0 01-4 4H3',
-  out: 'M9 21H5a2 2 0 01-2-2V5a2 2 0 012-2h4M16 17l5-5-5-5M21 12H9', tick: 'M20 6L9 17l-5-5',
+  out: 'M9 21H5a2 2 0 01-2-2V5a2 2 0 012-2h4M16 17l5-5-5-5M21 12H9', install: 'M12 3v12M7 10l5 5 5-5M5 21h14', chat: 'M21 15a2 2 0 01-2 2H7l-4 4V5a2 2 0 012-2h14a2 2 0 012 2z', tick: 'M20 6L9 17l-5-5',
   spark: 'M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8zM19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8z', clock: 'M12 22a10 10 0 100-20 10 10 0 000 20zM12 6v6l4 2', alert: 'M12 9v4M12 17h.01M10.3 3.9L1.8 18a2 2 0 001.7 3h17a2 2 0 001.7-3L13.7 3.9a2 2 0 00-3.4 0z', shield: 'M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10zM9 12l2 2 4-4', search: 'M11 19a8 8 0 100-16 8 8 0 000 16zM21 21l-4.3-4.3', file: 'M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8zM14 2v6h6', download: 'M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4M7 10l5 5 5-5M12 15V3', trash: 'M3 6h18M8 6V4a2 2 0 012-2h4a2 2 0 012 2v2M19 6l-1 14a2 2 0 01-2 2H8a2 2 0 01-2-2L5 6', upload: 'M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4M17 8l-5-5-5 5M12 3v12', print: 'M6 9V2h12v7M6 18H4a2 2 0 01-2-2v-5a2 2 0 012-2h16a2 2 0 012 2v5a2 2 0 01-2 2h-2M6 14h12v8H6z', bolt: 'M13 2L3 14h9l-1 8 10-12h-9z', play: 'M5 3l14 9-14 9z', mail: 'M4 4h16a2 2 0 012 2v12a2 2 0 01-2 2H4a2 2 0 01-2-2V6a2 2 0 012-2zM22 6l-10 7L2 6', chart: 'M3 3v18h18M7 14l4-4 3 3 5-6', left: 'M15 18l-6-6 6-6', right: 'M9 18l6-6-6-6', team: 'M17 21v-2a4 4 0 00-4-4H5a4 4 0 00-4 4v2M9 11a4 4 0 100-8 4 4 0 000 8zM23 21v-2a4 4 0 00-3-3.9M16 3.1a4 4 0 010 7.8',
 };
 function icon(n, cls) {
@@ -88,11 +88,11 @@ async function api(method, path, body) {
   const opt = { method, headers: { 'X-Hub': '1' }, credentials: 'same-origin' };
   if (body !== undefined) { opt.headers['Content-Type'] = 'application/json'; opt.body = JSON.stringify(body); }
   let r;
-  try { r = await fetch(path, opt); } catch (e) { throw new Error('Cannot reach the TaskUs Hub server. Is it still running?'); }
+  try { r = await fetch(path, opt); } catch (e) { const er = new Error('Cannot reach the TaskUs Hub server. Is it still running?'); er.fromServer = true; throw er; }
   let data = null;
   try { data = await r.json(); } catch (e) { /* not json */ }
   if (r.status === 401 && path !== '/api/login') { S.user = null; renderLogin(); throw new Error('Please log in again'); }
-  if (!r.ok) throw new Error((data && data.error) || 'Something went wrong');
+  if (!r.ok) { const er = new Error((data && data.error) || 'Something went wrong'); er.fromServer = true; throw er; }
   return data;
 }
 const get = p => api('GET', p);
@@ -344,7 +344,10 @@ function shell(content, route) {
     el('div', { class: 'spacer' }),
     el('button', { class: 'tour-btn', onclick: () => openPalette() }, icon('search', 's'), 'Search or add  /'),
     el('button', { class: 'tour-btn', onclick: () => startTour() }, icon('spark', 's'), 'Take the tour'),
+    el('button', { class: 'tour-btn', onclick: () => feedbackForm() }, icon('chat', 's'), 'Send feedback'),
+    installSlot('side'),
     el('nav', { class: 'nav' },
+      u.role === 'director' ? el('a', { href: '#/feedback', class: route === 'feedback' ? 'on' : '' }, icon('chat'), el('span', {}, 'Feedback'), S.feedbackNew ? el('span', { class: 'count' }, S.feedbackNew) : null) : null,
       u.role === 'director' ? el('a', { href: '#/team', class: route === 'team' ? 'on' : '' }, icon('team'), el('span', {}, 'Team & logins')) : null,
       el('a', { href: '#/settings', class: route === 'settings' ? 'on' : '' }, icon('gear'), el('span', {}, 'Settings'))),
     el('div', { class: 'me' }, el('div', { class: 'avatar' }, initials(u.name)), el('div', { class: 'grow' }, el('div', { class: 'nm' }, u.name), el('div', { class: 'rl' }, u.role === 'director' ? 'Director' : (u.role_name || 'Team'))),
@@ -352,6 +355,7 @@ function shell(content, route) {
   const top = el('header', { class: 'topbar' }, el('img', { class: 'logo-img', src: '/img/logo-white.png', alt: 'TaskUs' }),
     el('div', { class: 'row gap-s' },
       el('button', { class: 'iconbtn', 'aria-label': 'Search or add', onclick: () => openPalette() }, icon('search')),
+      el('button', { class: 'iconbtn', 'aria-label': 'Send feedback', onclick: () => feedbackForm() }, icon('chat')),
       el('a', { href: '#/alerts', class: 'iconbtn', 'aria-label': 'Alerts' }, icon('bell'), unread ? el('span', { class: 'dot' }, unread) : null),
       el('a', { href: '#/settings', class: 'iconbtn', 'aria-label': 'Settings' }, icon('gear')),
       u.role === 'director' ? el('a', { href: '#/team', class: 'iconbtn', 'aria-label': 'Team' }, icon('team')) : null,
@@ -361,7 +365,7 @@ function shell(content, route) {
   root.appendChild(el('button', { class: 'fab no-print', 'aria-label': 'Quick add', title: 'Quick add (/)', onclick: () => openPalette(true) }, icon('plus')));
 }
 async function logout() { try { await post('/api/logout'); } catch (e) { /* ignore */ } S.user = null; location.hash = ''; renderLogin(); }
-async function refreshUnread() { try { const m = await get('/api/me'); S.unread = m.unread; } catch (e) { /* ignore */ } }
+async function refreshUnread() { try { const m = await get('/api/me'); S.unread = m.unread; S.feedbackNew = m.feedback_new; } catch (e) { /* ignore */ } }
 function head(title, sub, ...actions) {
   return el('div', { class: 'page-head' }, el('div', {}, el('h1', {}, title), sub ? el('div', { class: 'sub' }, sub) : null), el('div', { class: 'row wrap' }, actions));
 }
@@ -403,6 +407,7 @@ function renderLogin(notice) {
     el('div', { style: 'text-align:center;margin-top:12px' }, el('button', { type: 'button', class: 'linkbtn', onclick: () => renderForgot(email.value) }, 'Forgot password?')),
     el('div', { class: 'demo-cta' }, el('div', { class: 'small muted', style: 'margin-bottom:8px' }, 'Want to see it working for your business?'),
       el('button', { type: 'button', class: 'btn', onclick: requestDemo }, icon('mail', 's'), 'Request a demo')),
+    el('div', { style: 'text-align:center;margin-top:10px' }, installSlot('link')),
     el('p', { class: 'tiny muted', style: 'text-align:center;margin:16px 0 0' }, 'TaskUs Corporate Services N.V. - Paramaribo, Suriname'));
   loginShell(form);
   email.focus();
@@ -1021,6 +1026,7 @@ VIEWS.team = async () => {
     el('td', {}, el('span', { class: 'badge ' + (u.active ? 'green' : '') }, u.active ? 'Active' : 'Switched off')),
     el('td', {}, el('span', { class: 'badge ' + (u.totp_enabled ? 'green' : (u.role === 'client' ? '' : 'amber')) }, u.totp_enabled ? 'On' : (u.role === 'client' ? 'Off' : 'Not set up'))),
     el('td', {}, el('div', { class: 'row gap-s wrap' }, el('button', { class: 'btn sm', onclick: () => userForm(u, roleData.roles) }, 'Edit'),
+      u.active && u.id !== S.user.id ? el('button', { class: 'btn sm', title: 'Email a link (valid 72 hours) to choose a password', onclick: () => confirmBox('Send welcome email?', `${u.name} gets an email with a link to choose their password (valid 72 hours). Any earlier link stops working. Their current password keeps working until they use the link.`, 'Send email', async () => { const r = await post(`/api/users/${u.id}/welcome`); toast(r.welcome === 'preview' ? 'Gmail is not connected yet - the email is only shown under Alerts' : 'Welcome email sent to ' + u.email); }) }, 'Welcome email') : null,
       u.totp_enabled ? el('button', { class: 'btn sm', onclick: () => confirmBox('Reset two-step verification?', `Use this when ${u.name} has lost their phone. Their authenticator code and backup codes stop working, they are logged out, and ${u.role === 'client' ? 'they can turn it on again in their portal' : 'they set it up again at their next login'}.`, 'Reset two-step', async () => { await post(`/api/users/${u.id}/reset-2fa`); toast('Two-step verification reset for ' + u.name); rerender(); }) }, 'Reset two-step') : null,
       el('button', { class: 'btn sm', onclick: () => confirmBox('Reset password?', `A new temporary password will be created for ${u.name}. Their old password stops working immediately.`, 'Reset password', async () => { const r = await post(`/api/users/${u.id}/reset-password`); secretBox('Password reset', 'Give these to ' + u.name + '.', r.email, r.temp_password); }) }, 'Reset password'))));
   const tbl = list => el('div', { class: 'card flush scroll-x' }, el('table', { class: 't' }, el('thead', {}, el('tr', {}, ['Name', 'Login email', 'Role', 'Status', 'Two-step', ''].map(h => el('th', {}, h)))), el('tbody', {}, list.map(row))));
@@ -1036,15 +1042,21 @@ function userForm(u, roles) {
     ...(roles || []).filter(r => r.key !== 'director').map(r => ({ value: 'role:' + r.key, label: r.name + ' - ' + (r.perms.length ? r.perms.length + ' of ' + PERM_COUNT() + ' permissions' : 'can only look') }))];
   const vals = Object.assign({}, u || {});
   vals.access = !u ? 'role:staff' : u.role === 'director' ? 'director' : 'role:' + (u.role_key || 'staff');
+  if (isNew) vals.send_welcome = true;
   formModal({
     title: isNew ? 'Add team member' : 'Edit ' + u.name, values: vals, submitLabel: isNew ? 'Create login' : 'Save',
     fields: [{ name: 'name', label: 'Full name', required: true }, { name: 'email', label: 'Email (their login)', type: 'email', required: isNew, half: true }, { name: 'title', label: 'Job title', half: true },
       ...(!isNew && u.role === 'client' ? [] : [{ name: 'access', label: 'Role', type: 'select', options: access, hint: 'What each role may do is set under Roles and permissions on this page.' }]),
       { name: 'phone', label: 'Phone', type: 'tel', half: true }, { name: 'whatsapp', label: 'WhatsApp number (with country code)', type: 'tel', half: true },
-      ...(isNew ? [] : [{ name: 'active', type: 'checkbox', label: 'This login is active', hint: 'Switch off when someone leaves. Their history stays.' }])],
+      ...(isNew ? [{ name: 'send_welcome', type: 'checkbox', label: 'Email them a welcome link to choose their own password (valid 72 hours)' }] : [{ name: 'active', type: 'checkbox', label: 'This login is active', hint: 'Switch off when someone leaves. Their history stays.' }])],
     onSubmit: async (v, m) => {
       if (v.access) { v.role = v.access === 'director' ? 'director' : 'staff'; v.role_key = v.access.startsWith('role:') ? v.access.slice(5) : ''; delete v.access; }
-      if (isNew) { const r = await post('/api/users', v); await loadMeta(); m.close(); secretBox('Login created', 'Give these to ' + v.name + '.', r.email, r.temp_password); }
+      if (isNew) {
+        const r = await post('/api/users', v); await loadMeta(); m.close();
+        const intro = r.welcome === 'sending' ? `A welcome email with a link to choose a password is on its way to ${r.email}. Only use the temporary password below if the email does not arrive.`
+          : r.welcome === 'preview' ? `Gmail is not connected yet, so no welcome email went out. Give these to ${v.name}.` : 'Give these to ' + v.name + '.';
+        secretBox('Login created', intro, r.email, r.temp_password);
+      }
       else { await put('/api/users/' + u.id, Object.assign({}, v, { active: v.active })); await loadMeta(); toast('Saved'); }
       rerender(); return false;
     },
@@ -1099,7 +1111,7 @@ VIEWS.settings = async () => {
         el('div', { class: 'row wrap mt-s' }, el('button', { class: 'btn sm', onclick: () => copy(calUrl) }, 'Copy link'), el('a', { class: 'btn sm', href: calUrl.replace(/^https?:/, 'webcal:') }, 'Open in calendar app'),
           el('button', { class: 'btn sm danger', onclick: () => confirmBox('Make a new calendar link?', 'The old link stops working. You will need to subscribe again on your phone.', 'Make new link', async () => { await post('/api/me/calendar-token'); rerender(); }) }, 'New link')),
         el('p', { class: 'tiny muted' }, 'iPhone: Settings > Calendar > Accounts > Add Account > Other > Add Subscribed Calendar, then paste the link. Your phone must be able to reach this address (same Wi-Fi for now). Keep the link private - anyone with it can see your calendar.')),
-      securityCard(), S.user.role === 'director' ? backupCard() : null)));
+      installCard(), myFeedbackCard(rerender), securityCard(), S.user.role === 'director' ? backupCard() : null)));
   if (S.user.role === 'director') wrap.appendChild(await companySettings());
   return wrap;
 };
@@ -1188,7 +1200,8 @@ async function companySettings() {
   const gFrom = inp(s.gmail.from_address, { type: 'email', placeholder: 'hub@taskuscs.com' }); const gName = inp(s.gmail.from_name, { placeholder: 'TaskUs Corporate Services' }); const gReply = inp(s.gmail.reply_to, { type: 'email', placeholder: 'shared inbox for client replies' });
   const wOn = el('input', { type: 'checkbox', checked: s.whatsapp.enabled }); const wId = inp(s.whatsapp.phone_number_id); const wTk = inp(s.whatsapp.access_token, { type: 'password', autocomplete: 'new-password' }); const wTp = inp(s.whatsapp.template_name, { placeholder: 'optional' }); const wLg = inp(s.whatsapp.template_language, { placeholder: 'en' });
   const fld = (l, c, hint) => el('div', { class: 'field' }, el('label', { class: 'lb' }, l), c, hint ? el('div', { class: 'hint' }, hint) : null);
-  const collect = () => ({ reminder_days: days.value.split(',').map(x => parseInt(x.trim(), 10)).filter(x => !isNaN(x)), digest_hour: parseInt(hh.value, 10), digest_minute: parseInt(mm.value, 10), timezone: tz.value.trim(),
+  const fbChecks = S.meta.users.map(u => ({ u, box: el('input', { type: 'checkbox', checked: (s.feedback_to || []).includes(u.id) }) }));
+  const collect = () => ({ feedback_to: fbChecks.filter(x => x.box.checked).map(x => x.u.id), reminder_days: days.value.split(',').map(x => parseInt(x.trim(), 10)).filter(x => !isNaN(x)), digest_hour: parseInt(hh.value, 10), digest_minute: parseInt(mm.value, 10), timezone: tz.value.trim(),
     gmail: { enabled: gOn.checked, address: gAd.value, app_password: gPw.value, from_address: gFrom.value, from_name: gName.value, reply_to: gReply.value }, whatsapp: { enabled: wOn.checked, phone_number_id: wId.value, access_token: wTk.value, template_name: wTp.value, template_language: wLg.value } });
   const saveAll = async () => { await put('/api/settings', collect()); toast('Settings saved'); };
   const test = async ch => { try { await saveAll(); const r = await post('/api/settings/test', { channel: ch }); toast(r.status === 'sent' ? 'Test message sent - check your ' + (ch === 'email' ? 'inbox' : 'WhatsApp') : r.status === 'failed' ? 'Failed: ' + r.detail : 'Preview only: ' + r.detail, r.status === 'failed'); } catch (e) { toast(e.message, true); } };
@@ -1207,6 +1220,9 @@ async function companySettings() {
         el('div', { class: 'frow' }, fld('Send as (alias)', gFrom, 'Must be set up in Gmail under "Send mail as".'), fld('Sender name', gName)),
         fld('Client replies go to', gReply, `Shared inbox. Client emails are limited to ${s.client_caps.hour} an hour and ${s.client_caps.day} a day.`),
         el('button', { class: 'btn sm', onclick: () => test('email') }, 'Save and send me a test email'),
+        el('h3', { style: 'font-size:17px;margin-top:22px' }, 'Feedback and error reports go to'),
+        el('div', { class: 'hint mb' }, 'These people get an alert in the app, and an email once Gmail is connected. Tick nobody to send them to every director.'),
+        el('div', { class: 'grid g2', style: 'gap:4px 14px' }, fbChecks.map(x => el('label', { class: 'switch' }, x.box, el('span', {}, x.u.name + (x.u.role === 'director' ? ' (director)' : ''))))),
         el('h3', { style: 'font-size:17px;margin-top:22px' }, 'WhatsApp alerts'),
         el('label', { class: 'switch mb' }, wOn, el('span', {}, 'Send WhatsApp alerts (WhatsApp Business Cloud API)')), fld('Phone number ID', wId, 'From Meta for Developers > WhatsApp > API setup.'), fld('Access token', wTk),
         el('div', { class: 'frow' }, fld('Approved template name', wTp, 'Needed to message people first'), fld('Template language', wLg)),
@@ -1237,7 +1253,7 @@ async function renderPortal() {
   } }, 'Send to TaskUs');
   root.appendChild(el('div', { class: 'portal' },
     el('div', { class: 'portal-head' }, el('img', { class: 'logo-img', src: '/img/logo-color-tagline.png', alt: 'TaskUs Corporate Services N.V.', style: 'width:190px' }),
-      el('div', { class: 'row' }, el('button', { class: 'btn sm', onclick: () => securityModal() }, 'Security'), el('button', { class: 'btn sm', onclick: logout }, 'Log out'))),
+      el('div', { class: 'row wrap' }, installSlot('btn'), el('button', { class: 'btn sm', onclick: () => feedbackForm(renderPortal) }, icon('chat', 's'), 'Feedback'), el('button', { class: 'btn sm', onclick: () => securityModal() }, 'Security'), el('button', { class: 'btn sm', onclick: logout }, 'Log out'))),
     el('h1', { class: 'mb' }, d.client.name), el('p', { class: 'muted', style: 'margin-top:-8px' }, 'Welcome, ' + u.name.split(' ')[0] + '. Here is what TaskUs is handling for you.'),
     el('div', { class: 'card flush mb' }, el('div', { class: 'card-head', style: 'padding:16px 18px 0' }, el('h3', {}, 'Your deadlines')), el('div', { class: 'list' }, dl)),
     el('div', { class: 'card flush mb' }, el('div', { class: 'card-head', style: 'padding:16px 18px 0' }, el('h3', {}, 'Upcoming meetings')), el('div', { class: 'list' }, mt)),
@@ -1247,10 +1263,208 @@ async function renderPortal() {
       el('label', { class: 'switch' }, el('input', { type: 'checkbox', checked: !!d.client.email_ok, onchange: async e => { try { await put('/api/portal/prefs', { email_ok: e.target.checked }); toast(d.client.language === 'EN' ? 'Saved' : 'Opgeslagen'); } catch (x) { toast(x.message, true); e.target.checked = !e.target.checked; } } }),
         el('span', {}, d.client.language === 'EN' ? 'Send meeting invitations and reminders to our email' : 'Stuur afspraak-uitnodigingen en herinneringen naar ons e-mailadres'))),
     el('div', { class: 'card flush mb' }, el('div', { class: 'card-head', style: 'padding:16px 18px 0' }, el('h3', {}, 'Your requests')), el('div', { class: 'list' }, reqs)),
+    myFeedbackCard(renderPortal),
     d.contact ? el('div', { class: 'card' }, el('h3', {}, 'Your TaskUs contact'), el('div', { class: 't', style: 'font-weight:600;color:var(--ink)' }, d.contact.name),
       el('div', { class: 'small' }, d.contact.email ? el('a', { href: 'mailto:' + d.contact.email }, d.contact.email) : null), d.contact.phone ? el('div', { class: 'small' }, d.contact.phone) : null) : null));
 }
 
+
+// ------------------------------------------------------------------ feedback (update 5)
+const FB_KINDS = [['error', 'Something is wrong'], ['correction', 'Correction'], ['idea', 'New idea'], ['comment', 'Comment']];
+const FB_STATUS = { new: ['New', 'blue'], progress: ['In progress', 'amber'], done: ['Done', 'green'] };
+function fbDate(t) { return t ? new Date(t.replace(' ', 'T') + 'Z').toLocaleString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : ''; }
+function feedbackForm(after) {
+  let kind = 'error'; const shots = [];
+  const kinds = el('div', { class: 'row wrap', style: 'gap:6px' });
+  const drawKinds = () => kinds.replaceChildren(...FB_KINDS.map(([k, l]) => el('button', { type: 'button', class: 'btn sm' + (k === kind ? ' primary' : ''), onclick: () => { kind = k; drawKinds(); } }, l)));
+  drawKinds();
+  const msg = el('textarea', { rows: 5, maxlength: 4000, placeholder: 'What happened, what should change, or what would help you? The more detail, the faster we can fix it.' });
+  const list = el('div', { class: 'small' });
+  const drawShots = () => list.replaceChildren(...shots.map((f, i) => el('div', { class: 'row', style: 'gap:8px;margin-top:4px' }, el('span', { class: 'grow' }, f.name || 'Pasted screenshot'), el('button', { type: 'button', class: 'linkbtn', onclick: () => { shots.splice(i, 1); drawShots(); } }, 'Remove'))));
+  const addShot = f => { if (!f || !/^image\//.test(f.type)) return toast('A screenshot must be an image', true); if (shots.length >= 3) return toast('Up to 3 screenshots', true); if (f.size > MAX_FILE) return toast('That image is bigger than 10 MB', true); shots.push(f); drawShots(); };
+  const pick = el('input', { type: 'file', accept: 'image/*', multiple: true, class: 'hidden', onchange: e => { [...e.target.files].forEach(addShot); e.target.value = ''; } });
+  msg.addEventListener('paste', e => { const items = [...((e.clipboardData && e.clipboardData.items) || [])].filter(i => i.type.startsWith('image/')); if (items.length) { e.preventDefault(); items.forEach(i => { const f = i.getAsFile(); if (f) addShot(new File([f], 'screenshot.png', { type: f.type })); }); } });
+  const err = el('div', { class: 'err hidden' });
+  const send = el('button', { class: 'btn primary', onclick: async () => {
+    if (!msg.value.trim()) { err.textContent = 'Please write a short message'; err.classList.remove('hidden'); return; }
+    send.disabled = true; err.classList.add('hidden');
+    try {
+      const r = await post('/api/feedback', { kind, message: msg.value, page: location.hash || '#/' });
+      let failed = 0;
+      for (const f of shots) { try { await uploadFile('/api/feedback/' + r.id + '/screenshot', f.name ? f : new File([f], 'screenshot.png', { type: f.type })); } catch (e) { failed++; } }
+      m.close(); toast(failed ? 'Sent, but ' + failed + ' screenshot(s) could not be added' : 'Thank you. Your message went to the TaskUs admins.', !!failed);
+      if (after) after();
+    } catch (e) { err.textContent = e.message; err.classList.remove('hidden'); send.disabled = false; }
+  } }, 'Send');
+  const m = modal('Send feedback', el('div', {},
+    el('p', { class: 'small', style: 'margin-top:0' }, 'Tell the TaskUs admins about an error, a correction, a new idea or anything else about TaskUs Hub.'),
+    el('div', { class: 'field' }, el('label', { class: 'lb' }, 'What is it about?'), kinds),
+    el('div', { class: 'field' }, el('label', { class: 'lb' }, 'Your message'), msg),
+    el('div', { class: 'field' }, el('label', { class: 'lb' }, 'Screenshot (optional, up to 3)'),
+      el('button', { type: 'button', class: 'btn sm', onclick: () => pick.click() }, 'Add a screenshot'), pick, list,
+      el('div', { class: 'hint' }, 'Take one with Windows + Shift + S, or Cmd + Shift + 4 on a Mac, then paste it into the message box (Ctrl + V or Cmd + V). On a phone, take a screenshot and add it here.')),
+    err, el('div', { class: 'row mt', style: 'justify-content:flex-end' }, el('button', { class: 'btn', onclick: () => m.close() }, 'Cancel'), send)));
+}
+function feedbackLine(f, o) {
+  const st = FB_STATUS[f.status] || FB_STATUS.new;
+  return el('div', { class: 'li', style: 'align-items:flex-start' + (o && o.onclick ? ';cursor:pointer' : ''), onclick: o && o.onclick },
+    el('div', { class: 'grow' },
+      el('div', { class: 't' }, f.kind_label, f.auto && f.count > 1 ? el('span', { class: 'tiny muted' }, '  ' + f.count + ' times') : null, f.reply_new ? el('span', { class: 'badge gold', style: 'margin-left:8px' }, 'New reply') : null),
+      el('div', { class: 'small', style: 'white-space:pre-wrap;margin-top:2px' }, o && o.short ? f.message.slice(0, 220) + (f.message.length > 220 ? '...' : '') : f.message),
+      el('div', { class: 'tiny muted', style: 'margin-top:4px' }, (o && o.who ? o.who + ' - ' : '') + fbDate(f.auto ? f.last_seen : f.created) + (f.page ? ' - screen ' + f.page : '')),
+      f.screenshots.length ? el('div', { class: 'row wrap', style: 'gap:6px;margin-top:6px' }, f.screenshots.map(id => el('a', { href: '/api/files/' + id + '/view', target: '_blank', rel: 'noopener', onclick: e => e.stopPropagation() }, el('img', { src: '/api/files/' + id + '/view', alt: 'Screenshot', style: 'height:64px;border-radius:8px;border:1px solid var(--line)' })))) : null,
+      f.reply && !(o && o.short) ? el('div', { class: 'note small', style: 'margin-top:8px;white-space:pre-wrap' }, el('b', {}, 'Reply from TaskUs: '), f.reply) : null),
+    el('span', { class: 'badge ' + st[1] }, st[0]));
+}
+function myFeedbackCard(after) {
+  const box = el('div', { class: 'list' }, el('div', { class: 'empty' }, 'Loading...'));
+  get('/api/feedback/mine?seen=1').then(rs => box.replaceChildren(...(rs.length ? rs.map(f => feedbackLine(f)) : [el('div', { class: 'empty' }, 'You have not sent any feedback yet.')]))).catch(e => box.replaceChildren(el('div', { class: 'err' }, e.message)));
+  return el('div', { class: 'card flush mb' }, el('div', { class: 'card-head', style: 'padding:16px 18px 0;display:flex;justify-content:space-between;align-items:center;gap:8px' }, el('h3', {}, 'My feedback'),
+    el('div', { class: 'row wrap' }, S.user.role === 'director' ? el('a', { class: 'btn sm', href: '#/feedback' }, 'Feedback inbox') : null, el('button', { class: 'btn sm', onclick: () => feedbackForm(after) }, icon('chat', 's'), 'Send feedback'))), box);
+}
+function feedbackEdit(f) {
+  const status = el('select', {}, Object.entries(FB_STATUS).map(([k, v]) => el('option', { value: k, selected: k === f.status }, v[0])));
+  const reply = el('textarea', { rows: 4, maxlength: 4000, placeholder: f.auto ? 'Notes for the team (the error has no sender to reply to)' : 'Your reply. The sender sees it in their Settings or client portal.' }, f.reply || '');
+  reply.value = f.reply || '';
+  const m = modal(f.kind_label + ' #' + f.id, el('div', {},
+    el('div', { class: 'small muted' }, f.auto ? 'Automatic report - first ' + fbDate(f.created) + ', last ' + fbDate(f.last_seen) + ', ' + f.count + ' time(s)' : 'From ' + (f.sender || '?') + (f.client_name ? ' (client: ' + f.client_name + ')' : '') + ' - ' + f.sender_email),
+    el('div', { class: 'codebox small', style: 'white-space:pre-wrap;margin:10px 0' }, f.message),
+    f.page ? el('div', { class: 'small' }, 'Screen: ', f.page.startsWith('#/') && f.sender_role !== 'client' ? el('a', { href: f.page, onclick: () => m.close() }, f.page) : f.page) : null,
+    f.device ? el('div', { class: 'tiny muted' }, 'Device: ' + f.device) : null,
+    f.screenshots.length ? el('div', { class: 'row wrap mt-s', style: 'gap:6px' }, f.screenshots.map(id => el('a', { href: '/api/files/' + id + '/view', target: '_blank', rel: 'noopener' }, el('img', { src: '/api/files/' + id + '/view', alt: 'Screenshot', style: 'height:120px;border-radius:8px;border:1px solid var(--line)' })))) : null,
+    el('div', { class: 'field mt' }, el('label', { class: 'lb' }, 'Status'), status),
+    el('div', { class: 'field' }, el('label', { class: 'lb' }, f.auto ? 'Notes' : 'Reply to the sender'), reply),
+    el('div', { class: 'row mt', style: 'justify-content:space-between' },
+      el('button', { class: 'btn danger', onclick: () => confirmBox('Delete this feedback?', 'It is removed for good, with its screenshots.', 'Delete', async () => { await del('/api/feedback/' + f.id); m.close(); rerender(); }) }, 'Delete'),
+      el('div', { class: 'row' }, el('button', { class: 'btn', onclick: () => m.close() }, 'Cancel'),
+        el('button', { class: 'btn primary', onclick: async () => { try { await put('/api/feedback/' + f.id, { status: status.value, reply: reply.value }); m.close(); toast('Saved'); rerender(); } catch (e) { toast(e.message, true); } } }, 'Save')))), { wide: true, noFocus: true });
+}
+VIEWS.feedback = async (p) => {
+  if (S.user.role !== 'director') return el('div', { class: 'err' }, 'Only directors see the feedback inbox.');
+  const F = Object.assign({ status: '', type: '' }, JSON.parse(sessionStorageGet('fb_filters') || 'null') || {});
+  const all = await get('/api/feedback' + (F.status ? '?status=' + F.status : ''));
+  const shown = all.filter(f => !F.type || (F.type === 'auto' ? f.auto : !f.auto));
+  const setF = (k, v) => { F[k] = v; sessionStorageSet('fb_filters', JSON.stringify(F)); rerender(); };
+  if (p[0]) { const f = all.find(x => x.id === parseInt(p[0], 10)); history.replaceState(null, '', '#/feedback'); if (f) setTimeout(() => feedbackEdit(f), 0); }
+  const sel = (k, opts) => el('select', { onchange: e => setF(k, e.target.value) }, opts.map(([v, l]) => el('option', { value: v, selected: F[k] === v }, l)));
+  return el('div', {}, head('Feedback', 'Errors, corrections, ideas and comments from your team and clients, plus automatic error reports.',
+      sel('status', [['', 'All statuses'], ['new', 'New'], ['progress', 'In progress'], ['done', 'Done']]), sel('type', [['', 'Everything'], ['people', 'From people'], ['auto', 'Automatic errors']])),
+    shown.length ? el('div', { class: 'card flush' }, shown.map(f => feedbackLine(f, { short: true, who: f.auto ? 'Automatic' : (f.sender || '?') + (f.client_name ? ' (client: ' + f.client_name + ')' : ''), onclick: () => feedbackEdit(f) })))
+      : el('div', { class: 'card empty' }, 'Nothing here. Feedback that people send with the Send feedback button shows up here.'));
+};
+// automatic error reports: only real bugs in the screens (not messages like "name is required"), at most 3 per page load
+let ERR_SENT = 0;
+function reportError(message, source, stack) {
+  if (ERR_SENT >= 3) return; ERR_SENT++;
+  try {
+    fetch('/api/feedback/auto', { method: 'POST', credentials: 'same-origin', keepalive: true, headers: { 'X-Hub': '1', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ message: String(message || '').slice(0, 1000), source: String(source || '').slice(0, 300), stack: String(stack || '').slice(0, 4000), page: location.hash.slice(0, 300) }) }).catch(() => { /* never report a failed report */ });
+  } catch (e) { /* ignore */ }
+}
+window.addEventListener('error', e => {
+  if (!e.filename || !e.filename.startsWith(location.origin)) return; // browser add-ons and other sites are not our errors
+  reportError(e.message, e.filename.replace(location.origin, '') + ':' + e.lineno + ':' + e.colno, e.error && e.error.stack);
+});
+window.addEventListener('unhandledrejection', e => {
+  const r = e.reason;
+  if (!r || r.fromServer || !(r instanceof Error)) return;
+  reportError(r.name + ': ' + r.message, '', r.stack);
+});
+
+// ------------------------------------------------------------------ install as an app (update 5)
+// Browsers never install an app by themselves: the person always confirms once. Chrome and Edge (Windows, Mac, Android)
+// give us their own Install window; on iPhone, iPad and Safari on a Mac we show the two steps instead.
+const INSTALL = { prompt: null, offered: false };
+const UA = navigator.userAgent;
+const IS_IOS = /iPhone|iPad|iPod/.test(UA) || (/Macintosh/.test(UA) && navigator.maxTouchPoints > 1);
+const IS_MAC_SAFARI = !IS_IOS && /Macintosh/.test(UA) && /Safari\//.test(UA) && !/Chrome|Chromium|Edg\/|OPR|Firefox/.test(UA);
+const MAC_SAFARI_DOCK = IS_MAC_SAFARI && parseInt((UA.match(/Version\/(\d+)/) || [])[1] || '0', 10) >= 17;
+const IS_FIREFOX_DESKTOP = /Firefox\//.test(UA) && !/Android|Mobile/.test(UA);
+function localGet(k) { try { return localStorage.getItem('hub_' + k); } catch (e) { return null; } }
+function localSet(k, v) { try { localStorage.setItem('hub_' + k, v); } catch (e) { /* ignore */ } }
+function runsAsApp() { return matchMedia('(display-mode: standalone)').matches || navigator.standalone === true; }
+function installMode() {
+  if (runsAsApp()) return null;
+  if (INSTALL.prompt) return 'prompt';
+  if (localGet('installed') === '1') return null;
+  if (IS_IOS) return 'ios';
+  if (MAC_SAFARI_DOCK) return 'safari';
+  return null;
+}
+async function doInstall() {
+  if (INSTALL.prompt) {
+    const p = INSTALL.prompt; INSTALL.prompt = null;
+    try {
+      await p.prompt();
+      const c = await p.userChoice;
+      if (c && c.outcome === 'accepted') { localSet('installed', '1'); toast('TaskUs Hub is installed. Open it from your desktop, Start menu, Dock or home screen.'); }
+      else localSet('install_dismissed', '1');
+    } catch (e) { installHowTo(); }
+    refreshInstallSlots();
+    return;
+  }
+  installHowTo();
+}
+function installHowTo() {
+  const step = (n, t) => el('div', { class: 'row', style: 'align-items:flex-start;gap:10px;margin:8px 0' }, el('span', { class: 'badge navy' }, String(n)), el('div', {}, t));
+  let steps;
+  if (IS_IOS) steps = [step(1, 'Tap the Share button (the square with an arrow). In Safari it is at the bottom of the screen, on iPad at the top.'),
+    step(2, 'Scroll down and tap "Add to Home Screen".'), step(3, 'Tap "Add". The TaskUs icon is now on your home screen.')];
+  else if (IS_MAC_SAFARI) steps = MAC_SAFARI_DOCK ? [step(1, 'In the menu bar at the top, choose File > Add to Dock.'), step(2, 'Click "Add". TaskUs Hub now opens from your Dock and Launchpad, in its own window.')]
+    : [step(1, 'This Safari is too old to install apps (Safari 17 or newer is needed). Use Chrome or Edge instead, or update macOS.')];
+  else if (IS_FIREFOX_DESKTOP) steps = [step(1, 'Firefox cannot install apps on a computer.'), step(2, 'Open ' + location.host + ' in Chrome or Microsoft Edge, then use Install app there.')];
+  else steps = [step(1, 'Chrome: click the install icon at the right end of the address bar, or open the menu (three dots) > Cast, save and share > Install page as app.'),
+    step(2, 'Edge: open the menu (three dots) > Apps > Install this site as an app.'),
+    step(3, 'Phone: open the browser menu and tap "Install app" or "Add to Home screen".')];
+  const m = modal('Install TaskUs Hub', el('div', {},
+    el('div', { class: 'row', style: 'gap:14px;margin-bottom:6px' }, el('img', { src: '/icon-192.png', alt: '', style: 'width:56px;height:56px;border-radius:14px' }),
+      el('p', { class: 'small', style: 'margin:0' }, 'Put the TaskUs icon on this device, so TaskUs Hub opens with one click in its own window.')),
+    steps, el('div', { class: 'row mt', style: 'justify-content:flex-end' }, el('button', { class: 'btn primary', onclick: () => m.close() }, 'Done'))), { noFocus: true });
+}
+// a place in the screen that shows an Install button only while this device can install the app
+function installSlot(kind) { const s = el('span', { class: 'install-slot', 'data-kind': kind }); fillInstallSlot(s); return s; }
+function fillInstallSlot(s) {
+  const mode = installMode(); s.replaceChildren();
+  if (!mode) return;
+  const kind = s.getAttribute('data-kind');
+  if (kind === 'side') s.appendChild(el('button', { class: 'tour-btn', onclick: doInstall }, icon('install', 's'), 'Install app'));
+  else if (kind === 'link') s.appendChild(el('button', { type: 'button', class: 'linkbtn', onclick: doInstall }, 'Install TaskUs Hub on this device'));
+  else s.appendChild(el('button', { class: 'btn sm', onclick: doInstall }, icon('install', 's'), 'Install app'));
+}
+function refreshInstallSlots() { document.querySelectorAll('.install-slot').forEach(fillInstallSlot); const c = document.querySelector('.install-card'); if (c) c.replaceWith(installCard()); }
+function installCard() {
+  const mode = installMode();
+  const status = runsAsApp() ? el('p', { class: 'small', style: 'margin-top:0' }, 'You are using the installed TaskUs Hub app on this device.')
+    : localGet('installed') === '1' && !mode ? el('p', { class: 'small', style: 'margin-top:0' }, 'TaskUs Hub is installed on this device. Open it from your desktop, Start menu, Dock or home screen.')
+    : el('p', { class: 'small', style: 'margin-top:0' }, 'Put the TaskUs icon on your desktop, Dock or home screen, so TaskUs Hub opens with one click in its own window.');
+  return el('div', { class: 'card install-card' }, el('h3', {}, 'App on this device'), status,
+    runsAsApp() ? null : el('div', { class: 'row wrap' }, mode ? el('button', { class: 'btn sm primary', onclick: doInstall }, icon('install', 's'), 'Install app') : null,
+      el('button', { class: 'btn sm', onclick: installHowTo }, 'How to install')));
+}
+// friendly one-time offer after logging in; "Not now" is remembered on this device
+function maybeOfferInstall() {
+  const mode = installMode();
+  if (!mode || INSTALL.offered || !S.user || S.user.must_change || S.user.needs_2fa || localGet('install_dismissed') === '1') return;
+  if (document.querySelector('.backdrop') || document.querySelector('.tour')) { setTimeout(maybeOfferInstall, 15000); return; }
+  INSTALL.offered = true;
+  const close = () => box.remove();
+  const box = el('div', { class: 'install-offer no-print', role: 'dialog', 'aria-label': 'Install TaskUs Hub' },
+    el('img', { src: '/icon-192.png', alt: '' }),
+    el('div', { class: 'grow' }, el('b', {}, 'Install TaskUs Hub'),
+      el('div', { class: 'small' }, mode === 'prompt' ? 'Open it with one click from your desktop or home screen, in its own window.' : mode === 'ios' ? 'Add the TaskUs icon to your home screen. It takes two taps.' : 'Add the TaskUs icon to your Dock. It takes two clicks.'),
+      el('div', { class: 'row', style: 'margin-top:10px;gap:8px' },
+        el('button', { class: 'btn sm primary', onclick: () => { close(); doInstall(); } }, mode === 'prompt' ? 'Install' : 'Show me how'),
+        el('button', { class: 'btn sm', onclick: () => { localSet('install_dismissed', '1'); close(); toast('No problem. You can install it any time under Settings.'); } }, 'Not now'))));
+  document.body.appendChild(box);
+}
+window.addEventListener('beforeinstallprompt', e => {
+  e.preventDefault(); INSTALL.prompt = e; localSet('installed', '0');
+  refreshInstallSlots(); setTimeout(maybeOfferInstall, 1500);
+});
+window.addEventListener('appinstalled', () => { INSTALL.prompt = null; localSet('installed', '1'); document.querySelectorAll('.install-offer').forEach(n => n.remove()); refreshInstallSlots(); });
+if ('serviceWorker' in navigator && window.isSecureContext) {
+  window.addEventListener('load', () => { navigator.serviceWorker.register('/sw.js').catch(() => { /* the app works without it */ }); });
+}
 
 // ------------------------------------------------------------------ guided tour (for showing TaskUs Hub to clients)
 const TOUR = [
@@ -1631,6 +1845,7 @@ async function start() {
     if (!me.must_change && !me.needs_2fa && me.role !== 'client') await loadMeta();
     else if (me.role === 'client') { const t = await get('/api/portal'); S.today = t.today; S.meta = { timezone: 'America/Paramaribo' }; }
     await route();
+    setTimeout(maybeOfferInstall, 2500);
   } catch (e) { renderLogin(); }
   setTimeout(hideSplash, 900);
 }

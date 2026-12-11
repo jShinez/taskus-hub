@@ -94,3 +94,20 @@ server.py (the whole system) - static/ (screens) - data/ (your database, created
   Starting days: Idea 3, Draft 2, Approved 2. Late stages remind the responsible person.
 - **Roles and permissions** (Team & logins): tick what each role may do, add your own roles. Directors always have everything and are the only ones
   who manage logins, roles and settings. Staff logins made before this update became Manager, so they keep everything they could do.
+
+## Update 5 (11 December 2026)
+- **Install as an app**: TaskUs Hub can be put on a computer or phone with the TaskUs HUB icon and opens in its own window.
+  Chrome and Edge (Windows, Mac, Android) show their own Install window; iPhone, iPad and Safari on a Mac get the steps instead.
+  A friendly offer appears once after logging in ("Not now" is remembered on that device). The Install app button stays in the
+  sidebar, in Settings > App on this device, on the login page and in the client portal. Browsers never install anything silently:
+  the person always confirms once. Firefox on a computer cannot install apps.
+- **Offline page**: without internet the installed app shows "No internet - try again" instead of a browser error. Nothing else is stored on the device.
+- **Welcome email for team logins**: Add team member can email a link (valid 72 hours) to choose a password, like client logins. Team & logins has a Welcome email button.
+- **Feedback**: a Send feedback button on every screen (sidebar, phone top bar, client portal): Something is wrong, Correction, New idea or Comment,
+  with up to 3 screenshots (paste or upload). Directors have a Feedback inbox: status New / In progress / Done and a reply the sender sees
+  (team in Settings > My feedback, clients in their portal). Clients only see their own feedback.
+- **Who gets feedback**: every active director by default; Settings > Company settings > "Feedback and error reports go to" picks other team members.
+  They get an in-app alert, and an email once Gmail is connected.
+- **Automatic error reports**: when a screen or the server hits an error, a report goes to the same people without anyone doing anything.
+  Reports keep no passwords, email addresses, links with tokens or documents. The same error is counted, not emailed again; at most 50 new
+  reports and 10 emails a day, and 10 reports an hour from one internet address.
